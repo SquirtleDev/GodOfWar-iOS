@@ -29,6 +29,17 @@ p.write_text(t.replace(old, old[:-1] + " host/gowshell.mm)"))
 print("CMakeLists: host/gowshell.mm added after host/duokit.cpp")
 PYEOF
 grep -q "GOD OF WAR" "$REPO/host/gowshell.mm" || fail "GowShell copy bad"
+python3 - "$REPO/cmake/ios-app.cmake" <<'PYEOF'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+# GowShell uses CTFontManagerRegisterGraphicsFont + UTTypeItem; neither
+# framework is in DuoKit's link list, so the iOS link would fail.
+if "UniformTypeIdentifiers" not in t:
+    old = '"-framework CoreHaptics"'
+    assert t.count(old) == 1, "ios-app.cmake framework anchor moved"
+    p.write_text(t.replace(old, '"-framework CoreText" "-framework UniformTypeIdentifiers" ' + old))
+print("ios-app.cmake: CoreText + UniformTypeIdentifiers linked")
+PYEOF
 '''
 convert.write_text(t.replace(anchor, inject))
 print("convert.sh: GowShell injection added")

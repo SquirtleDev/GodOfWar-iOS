@@ -5,6 +5,10 @@
 // to DuoKit's startMenu and auto-taps Play so its proven touch overlay /
 // FX / saves setup still runs. If Play is not found, the stock menu stays
 // as a safe fallback. FPS/RAM overlay reads the NFSDUO04 presents counter.
+// iOS only: convert.sh also builds a native Mac ps2run from the same
+// sources, and UIKit does not exist there (run #4 failure).
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
 #import <UIKit/UIKit.h>
 #import <GameController/GameController.h>
 #import <CoreText/CoreText.h>
@@ -1031,3 +1035,5 @@ const char *kFontB64 =
 "AD4ABgBCAFwABwBeAF4AIgBoAGgAIwABAAAAAQAIAAIAQgAeAJ8AoAChAKIAowCkAKUApgCnAKgAnwCgAKEAogCjAKQApQCmAKcA"
 "qACfAKAAoQCiAKMApAClAKYApwCoAAIAAgARABoAAACpALwACgAEAAAAAQAIAAEANgABAAgABQAMABQAHAAiACgAeAADAEcASgB5"
 "AAMARwBNAHcAAgBHAHoAAgBKAHsAAgBNAAEAAQBHAAEAAAABAAgAAQAGANsAAQABABEAAA==";
+
+#endif // TARGET_OS_IOS
