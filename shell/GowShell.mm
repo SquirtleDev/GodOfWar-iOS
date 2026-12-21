@@ -1,0 +1,1033 @@
+// GowShell.mm — Phase 2 custom launcher shell for God of War iOS.
+// Sits in front of DuoKit (closed framework, credited in README only):
+// intercepts SDLUIKitDelegate postFinishLaunch after DuoKit's own hook,
+// shows the approved mock UI, writes real DK5.* settings, then hands over
+// to DuoKit's startMenu and auto-taps Play so its proven touch overlay /
+// FX / saves setup still runs. If Play is not found, the stock menu stays
+// as a safe fallback. FPS/RAM overlay reads the NFSDUO04 presents counter.
+#import <UIKit/UIKit.h>
+#import <GameController/GameController.h>
+#import <CoreText/CoreText.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <objc/runtime.h>
+#include <cstdint>
+#include <cstring>
+
+extern "C" unsigned char DuoKitHookTable[64];
+extern const char *kFontB64; // defined at end of file (Noto Serif SemiBold subset, OFL)
+
+static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x14); }
+static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
+
+static UIFont *serifFont(CGFloat size) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:@(kFontB64) options:0];
+        if (data) {
+            CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, data.bytes, data.length, NULL);
+            CGFontRef font = CGFontCreateWithDataProvider(provider);
+            if (font) { CTFontManagerRegisterGraphicsFont(font, NULL); CGFontRelease(font); }
+            CGDataProviderRelease(provider);
+        }
+    });
+    UIFont *f = [UIFont fontWithName:@"NotoSerif-SemiBold" size:size];
+    return f ?: [UIFont fontWithName:@"Noto Serif" size:size] ?: [UIFont boldSystemFontOfSize:size];
+}
+static UILabel *label(NSString *text, UIFont *font, UIColor *color) {
+    UILabel *l = [UILabel new]; l.text = text; l.font = font; l.textColor = color;
+    l.translatesAutoresizingMaskIntoConstraints = NO; return l;
+}
+static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:0.17 alpha:1]; }
+
+@interface GowShellVC : UIViewController <UIDocumentPickerDelegate>
+@property(nonatomic, copy) void (^onContinue)(void);
+@property(nonatomic, copy) void (^onOpenDuoKit)(void);
+@property(nonatomic, strong) UILabel *ramLabel;
+@property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) NSTimer *ramTimer;
+@end
+
+@implementation GowShellVC
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    UIView *v = self.view; v.backgroundColor = [UIColor blackColor];
+    UIImageView *bg = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"Cover.jpg"]];
+    bg.contentMode = UIViewContentModeScaleAspectFill; bg.clipsToBounds = YES;
+    bg.translatesAutoresizingMaskIntoConstraints = NO; [v addSubview:bg];
+    [NSLayoutConstraint activateConstraints:@[
+        [bg.topAnchor constraintEqualToAnchor:v.topAnchor], [bg.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+        [bg.leadingAnchor constraintEqualToAnchor:v.leadingAnchor], [bg.trailingAnchor constraintEqualToAnchor:v.trailingAnchor]]];
+
+    UIView *left = [self panel]; UIView *right = [self panel];
+    [v addSubview:left]; [v addSubview:right];
+    [NSLayoutConstraint activateConstraints:@[
+        [left.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:28],
+        [left.topAnchor constraintEqualToAnchor:v.topAnchor constant:28],
+        [left.bottomAnchor constraintEqualToAnchor:v.bottomAnchor constant:-28],
+        [left.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.42],
+        [right.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:24],
+        [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-28],
+        [right.topAnchor constraintEqualToAnchor:left.topAnchor],
+        [right.bottomAnchor constraintEqualToAnchor:left.bottomAnchor]]];
+    [self buildLeft:left]; [self buildRight:right];
+    [self updateRAM];
+    self.ramTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(updateRAM) userInfo:nil repeats:YES];
+}
+- (UIView *)panel {
+    UIView *p = [UIView new];
+    p.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
+    p.layer.cornerRadius = 22; p.layer.borderWidth = 1;
+    p.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+    p.translatesAutoresizingMaskIntoConstraints = NO; return p;
+}
+- (void)updateRAM {
+    double totalGB = [NSProcessInfo processInfo].physicalMemory / 1073741824.0;
+    double freeGB = os_proc_available_memory() / 1073741824.0;
+    if (freeGB > totalGB) freeGB = totalGB;
+    NSString *s = [NSString stringWithFormat:@"● %.1f/%.1f GB Free", freeGB, totalGB];
+    NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:s];
+    [a addAttribute:NSForegroundColorAttributeName value:[UIColor systemGreenColor] range:NSMakeRange(0, 1)];
+    self.ramLabel.attributedText = a;
+}
+- (UIButton *)rowButton:(NSString *)title detail:(NSString *)detail action:(SEL)action primary:(BOOL)primary {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.backgroundColor = primary ? redAccent() : [[UIColor whiteColor] colorWithAlphaComponent:0.10];
+    b.layer.cornerRadius = 14; b.translatesAutoresizingMaskIntoConstraints = NO;
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    NSString *t = primary ? [@"▶  " stringByAppendingString:title] : title;
+    [b setTitle:t forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = serifFont(primary ? 30 : 22);
+    b.titleEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 0);
+    UILabel *d = label(detail, [UIFont systemFontOfSize:15], [[UIColor whiteColor] colorWithAlphaComponent:0.75]);
+    [b addSubview:d];
+    [NSLayoutConstraint activateConstraints:@[
+        [d.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-16],
+        [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor]]];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+- (void)buildLeft:(UIView *)p {
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60@3x.png"]];
+    icon.layer.cornerRadius = 16; icon.clipsToBounds = YES;
+    icon.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:icon];
+    UILabel *title = label(@"GOD OF WAR", serifFont(38), [UIColor whiteColor]);
+    UILabel *sub = label(@"PS2  •  USA  •  Native recomp", [UIFont systemFontOfSize:16],
+                         [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    self.ramLabel = label(@"● 3.8/6.0 GB Free", [UIFont systemFontOfSize:16],
+                          [[UIColor whiteColor] colorWithAlphaComponent:0.9]);
+    // green dot via attributed string
+    NSMutableAttributedString *ram = [[NSMutableAttributedString alloc] initWithString:self.ramLabel.text];
+    [ram addAttribute:NSForegroundColorAttributeName value:[UIColor systemGreenColor] range:NSMakeRange(0, 1)];
+    self.ramLabel.attributedText = ram;
+    [p addSubview:title]; [p addSubview:sub]; [p addSubview:self.ramLabel];
+    BOOL hasSave = [self hasSave];
+    UIButton *cont = [self rowButton:(hasSave ? @"CONTINUE" : @"PLAY")
+                              detail:(hasSave ? @"Save 1" : @"New Game")
+                              action:@selector(continueTapped) primary:YES];
+    UIButton *disc = [self rowButton:@"Add Disc" detail:@"ISO copied to Inbox" action:@selector(addDisc) primary:NO];
+    UIButton *saves = [self rowButton:@"Saves" detail:@"Memory card + states" action:@selector(showSaves) primary:NO];
+    UIButton *touch = [self rowButton:@"Touch Layout" detail:@"PS2 buttons  •  edit" action:@selector(touchLayout) primary:NO];
+    for (UIButton *b in @[cont, disc, saves, touch]) [p addSubview:b];
+    UILabel *ver = label(@"1.0", [UIFont systemFontOfSize:14], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    UILabel *ctrl = label([GCController controllers].count ? @"Controller supported  •  connected" : @"Controller supported",
+                          [UIFont systemFontOfSize:14], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    self.statusLabel = label(@"", [UIFont systemFontOfSize:13], [UIColor systemGreenColor]);
+    [p addSubview:ver]; [p addSubview:ctrl]; [p addSubview:self.statusLabel];
+    CGFloat m = 24;
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
+        [icon.topAnchor constraintEqualToAnchor:p.topAnchor constant:m],
+        [icon.widthAnchor constraintEqualToConstant:84], [icon.heightAnchor constraintEqualToConstant:84],
+        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:18],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:m + 4],
+        [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
+        [self.ramLabel.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.ramLabel.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:4],
+        [cont.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
+        [cont.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
+        [cont.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:22],
+        [cont.heightAnchor constraintEqualToConstant:64],
+        [disc.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
+        [disc.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
+        [disc.topAnchor constraintEqualToAnchor:cont.bottomAnchor constant:14],
+        [disc.heightAnchor constraintEqualToConstant:52],
+        [saves.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
+        [saves.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
+        [saves.topAnchor constraintEqualToAnchor:disc.bottomAnchor constant:12],
+        [saves.heightAnchor constraintEqualToConstant:52],
+        [touch.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
+        [touch.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
+        [touch.topAnchor constraintEqualToAnchor:saves.bottomAnchor constant:12],
+        [touch.heightAnchor constraintEqualToConstant:52],
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
+        [self.statusLabel.topAnchor constraintEqualToAnchor:touch.bottomAnchor constant:10],
+        [ver.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
+        [ver.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-14],
+        [ctrl.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
+        [ctrl.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-14]]];
+}
+- (BOOL)hasSave {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docs error:nil])
+        if ([f.pathExtension.lowercaseString isEqualToString:@"ps2"] || [f containsString:@"card"]) return YES;
+    return NO;
+}
+- (void)continueTapped { [self applySettings]; if (self.onContinue) self.onContinue(); }
+- (void)touchLayout { [self applySettings]; if (self.onOpenDuoKit) self.onOpenDuoKit(); }
+- (void)addDisc {
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
+    picker.delegate = self; picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *src = urls.firstObject; if (!src) return;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *inbox = [docs stringByAppendingPathComponent:@"Inbox"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:inbox withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *dir in @[inbox, docs]) {
+        NSString *dst = [dir stringByAppendingPathComponent:src.lastPathComponent];
+        [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
+        [[NSFileManager defaultManager] copyItemAtURL:src toURL:[NSURL fileURLWithPath:dst] error:nil];
+    }
+    self.statusLabel.text = [NSString stringWithFormat:@"Disc copied to Inbox: %@", src.lastPathComponent];
+}
+- (void)showSaves {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docs error:nil])
+        if ([f.pathExtension.lowercaseString isEqualToString:@"ps2"] || [f containsString:@"card"] || [f containsString:@"state"])
+            [found addObject:f];
+    NSString *msg = found.count ? [found componentsJoinedByString:@"\n"]
+                                : @"No memory card yet — start the game and save once.";
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Saves" message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+// Settings rows: label, value label, switch. Values drive real DK5.* keys.
+- (void)buildRight:(UIView *)p {
+    UILabel *title = label(@"SETTINGS", serifFont(32), [UIColor whiteColor]);
+    UILabel *tuned = label(@"iPhone 14 tuned", [UIFont systemFontOfSize:15],
+                           [UIColor colorWithRed:1 green:0.55 blue:0.5 alpha:1]);
+    [p addSubview:title]; [p addSubview:tuned];
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:24],
+        [tuned.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
+        [tuned.centerYAnchor constraintEqualToAnchor:title.centerYAnchor]]];
+    NSArray *rows = @[
+        @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
+        @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
+        @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
+        @[@"Frame generation", @"framegen"], @[@"Fullscreen", @"fullscreen"]];
+    UIView *prev = title;
+    for (NSArray *row in rows) {
+        UILabel *name = label(row[0], [UIFont systemFontOfSize:19], [UIColor whiteColor]);
+        UILabel *value = label([self valueText:row[1]], [UIFont systemFontOfSize:17],
+                               [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+        value.tag = 100; value.accessibilityIdentifier = row[1];
+        UISwitch *sw = [UISwitch new];
+        sw.onTintColor = redAccent(); sw.accessibilityIdentifier = row[1];
+        sw.on = [self switchOn:row[1]];
+        if ([row[1] isEqualToString:@"fullscreen"]) sw.enabled = NO;
+        [sw addTarget:self action:@selector(settingChanged:) forControlEvents:UIControlEventValueChanged];
+        UIView *line = [UIView new];
+        line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+        for (UIView *x in @[name, value, sw, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
+        [NSLayoutConstraint activateConstraints:@[
+            [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
+            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 20 : 16)],
+            [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
+            [sw.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
+            [value.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-16],
+            [value.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
+            [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
+            [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
+            [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:12],
+            [line.heightAnchor constraintEqualToConstant:1]]];
+        prev = line;
+    }
+    UILabel *note = label(@"Changes apply next launch where noted", [UIFont systemFontOfSize:14],
+                          [[UIColor whiteColor] colorWithAlphaComponent:0.7]);
+    [p addSubview:note];
+    [NSLayoutConstraint activateConstraints:@[
+        [note.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
+        [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-18]]];
+}
+- (BOOL)switchOn:(NSString *)key {
+    if ([key isEqualToString:@"resolution"]) return [defs() integerForKey:@"DK5.resolution"] != 1;
+    if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] != 30;
+    if ([key isEqualToString:@"fps"]) return [defs() boolForKey:@"GOW.fpsCounter"];
+    if ([key isEqualToString:@"touch"]) return ![defs() boolForKey:@"GOW.touchHidden"];
+    if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
+    if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
+    if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"];
+    return YES; // fullscreen native, always
+}
+- (NSString *)valueText:(NSString *)key {
+    if ([key isEqualToString:@"resolution"]) {
+        NSInteger r = [defs() integerForKey:@"DK5.resolution"]; if (!r) r = 2;
+        return [NSString stringWithFormat:@"%ld×  Native%@", (long)r, r > 1 ? @"+" : @""];
+    }
+    if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] == 30 ? @"30 FPS" : @"60 FPS";
+    if ([key isEqualToString:@"fps"]) return [defs() boolForKey:@"GOW.fpsCounter"] ? @"On" : @"Off";
+    if ([key isEqualToString:@"touch"]) return [defs() boolForKey:@"GOW.touchHidden"] ? @"Hidden" : @"Overlay  •  70%";
+    if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256 ? @"High" : @"Balanced";
+    if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
+    if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"] ? @"On" : @"Off";
+    return @"Native";
+}
+- (void)settingChanged:(UISwitch *)sw {
+    NSString *key = sw.accessibilityIdentifier; BOOL on = sw.on;
+    if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
+    else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
+    else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
+    else if ([key isEqualToString:@"touch"]) [defs() setBool:!on forKey:@"GOW.touchHidden"];
+    else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
+    else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
+    else if ([key isEqualToString:@"framegen"]) [defs() setBool:on forKey:@"DK5.frameGeneration"];
+    [defs() synchronize];
+    for (UIView *x in self.view.subviews) [self refreshValues:x];
+}
+- (void)refreshValues:(UIView *)v {
+    if ([v isKindOfClass:[UILabel class]] && v.tag == 100)
+        ((UILabel *)v).text = [self valueText:v.accessibilityIdentifier];
+    for (UIView *s in v.subviews) [self refreshValues:s];
+}
+- (void)applySettings {
+    // Defaults for first launch (iPhone 14 tuned), never overwrite user picks.
+    if (![defs() objectForKey:@"DK5.resolution"]) [defs() setInteger:2 forKey:@"DK5.resolution"];
+    if (![defs() objectForKey:@"DK5.frameRate"]) [defs() setInteger:60 forKey:@"DK5.frameRate"];
+    if (![defs() objectForKey:@"DK5.textureCacheMB"]) [defs() setInteger:256 forKey:@"DK5.textureCacheMB"];
+    if (![defs() objectForKey:@"DK5.anisotropy"]) [defs() setInteger:4 forKey:@"DK5.anisotropy"];
+    if (![defs() objectForKey:@"GOW.fpsCounter"]) [defs() setBool:YES forKey:@"GOW.fpsCounter"];
+    [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
+    [defs() synchronize];
+}
+@end
+
+// ---- FPS/RAM overlay in game ----
+@interface GowHUD : UILabel
+@property(nonatomic) uint32_t lastPresents;
+@property(nonatomic) NSTimeInterval lastTime;
+@end
+@implementation GowHUD
+- (void)tick {
+    uint32_t now = __atomic_load_n(presentsPtr(), __ATOMIC_RELAXED);
+    NSTimeInterval t = [NSDate timeIntervalSinceReferenceDate];
+    double dt = t - self.lastTime;
+    if (dt > 0.2) {
+        double fps = (now - self.lastPresents) / dt;
+        double freeGB = os_proc_available_memory() / 1073741824.0;
+        self.text = [NSString stringWithFormat:@" %.0f FPS  •  %.1f GB Free ", fps, freeGB];
+        self.lastPresents = now; self.lastTime = t;
+    }
+}
+@end
+static void installHUD(void) {
+    if (![defs() boolForKey:@"GOW.fpsCounter"]) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIWindow *win = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
+            if ([s isKindOfClass:[UIWindowScene class]])
+                for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
+        if (!win) return;
+        GowHUD *hud = [GowHUD new];
+        hud.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+        hud.textColor = [UIColor whiteColor];
+        hud.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+        hud.layer.cornerRadius = 8; hud.clipsToBounds = YES;
+        hud.translatesAutoresizingMaskIntoConstraints = NO;
+        [win addSubview:hud];
+        [NSLayoutConstraint activateConstraints:@[
+            [hud.topAnchor constraintEqualToAnchor:win.safeAreaLayoutGuide.topAnchor constant:8],
+            [hud.trailingAnchor constraintEqualToAnchor:win.safeAreaLayoutGuide.trailingAnchor constant:-12]]];
+        hud.lastPresents = __atomic_load_n(presentsPtr(), __ATOMIC_RELAXED);
+        hud.lastTime = [NSDate timeIntervalSinceReferenceDate];
+        [NSTimer scheduledTimerWithTimeInterval:0.5 target:hud selector:@selector(tick) userInfo:nil repeats:YES];
+    });
+}
+
+// ---- interception ----
+typedef void (*PostFinishLaunch)(id, SEL);
+static PostFinishLaunch g_next = NULL;       // DuoKit's wrapper
+static id g_delegate = nil; static SEL g_cmd = NULL;
+static UIWindow *g_shellWindow = nil;
+static BOOL g_shellShown = NO;
+
+static void handOver(BOOL autoPlay) {
+    [g_shellWindow setHidden:YES]; g_shellWindow = nil;
+    if (g_next) g_next(g_delegate, g_cmd);   // DuoKit startMenu (stock setup)
+    if (autoPlay) {
+        // Auto-tap Play in the stock menu; if not found it stays as fallback.
+        for (int i = 1; i <= 10; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+                    if (![s isKindOfClass:[UIWindowScene class]]) continue;
+                    for (UIWindow *w in ((UIWindowScene *)s).windows) {
+                        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+                        while (stack.count) {
+                            UIView *x = stack.lastObject; [stack removeLastObject];
+                            if ([x isKindOfClass:[UIButton class]]) {
+                                UIButton *b = (UIButton *)x;
+                                NSString *t = [b titleForState:UIControlStateNormal] ?: @"";
+                                if ([t isEqualToString:@"Play"] || [t isEqualToString:@"Continue"]) {
+                                    [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+                                    installHUD(); return;
+                                }
+                            }
+                            [stack addObjectsFromArray:x.subviews];
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+static void gow_post_finish_launch(id self, SEL cmd) {
+    if (g_shellShown) { if (g_next) g_next(self, cmd); return; }
+    g_shellShown = YES; g_delegate = self; g_cmd = cmd;
+    GowShellVC *vc = [GowShellVC new];
+    vc.onContinue = ^{ handOver(YES); };
+    vc.onOpenDuoKit = ^{ handOver(NO); };
+    UIWindowScene *scene = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
+        if ([s isKindOfClass:[UIWindowScene class]]) scene = (UIWindowScene *)s;
+    g_shellWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                          : [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    g_shellWindow.rootViewController = vc;
+    g_shellWindow.windowLevel = UIWindowLevelNormal + 1;
+    [g_shellWindow makeKeyAndVisible];
+}
+__attribute__((constructor)) static void gow_shell_install(void) {
+    // Runs after duokit.cpp's constructor (link order): wrap its wrapper.
+    Class delegate = objc_getClass("SDLUIKitDelegate");
+    if (!delegate) return;
+    Method m = class_getInstanceMethod(delegate, sel_registerName("postFinishLaunch"));
+    if (!m) return;
+    g_next = (PostFinishLaunch)method_setImplementation(m, (IMP)gow_post_finish_launch);
+}
+
+// Noto Serif SemiBold (subset), SIL OFL 1.1
+const char *kFontB64 =
+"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"
+"BmcABAQCYAACAmpNAAcHCWAKAQkJawlOWVlAEgAAAB8AHxMhEREjERElIQsNHyszNTMyNjURNCYjIzUhFyMnJiYjIxEzFSMRMzI2"
+"NzczByAfGSYlGh8CFwU/BQQhJKju7sUkIgYHPwcxFSkB5ywXMbUuIyv/ADj+4C0hLrUAAAEAIAAAAjwCygAcAKVLsApQWEAnAAMB"
+"BQEDcgAFAAYABQZnBAEBAQJfAAICak0HAQAACF8JAQgIawhOG0uwHlBYQCgAAwEFAQMFgAAFAAYABQZnBAEBAQJfAAICak0HAQAA"
+"CF8JAQgIawhOG0AuAAECBAQBcgADBAUEAwWAAAUABgAFBmcABAQCYAACAmpNBwEAAAhfCQEICGsITllZQBEAAAAcABwjEREiEREl"
+"IQoNHiszNTMyNjURNCYjIzUhFyMnJiMjETMVIxUUFjMzFSAfGSYmGR8CFwU/BQlIoe7uJRozMRUpAespFjG1L03+6TfPLBcxAAEA"
+"OP/2AtQC1AApAEtASBoBBAUnAQAEAkwAAgMGAwIGgAAGBwEFBAYFaQADAwFhAAEBcE0ABAQAYQgBAABxAE4BACQiISAfHRgWEhAO"
+"DQkHACkBKQkNFisFIiYmNTQ2NjMyFhUUBiM0JiMiBhUUFjMyNjc1NCYjIzUhFSMiBhUVBgYBn3mgTlKieHd4PTY8Q3ViZ30WLBMp"
+"IgoBJgoeITdzClylb2ylXUIwIy04Tp+Tk50EBZgpHTExHiyqGhkAAAEAIAAAAwkCygAzAENAQAAEAAsABAtnBwUDAwEBAl8GAQIC"
+"ak0MCggDAAAJXw4NAgkJawlOAAAAMwAzMjAtLCknJiUlIREjEyERJSEPDR8rMzUzMjY1ETQmIyM1IRUjIgYVFSE1NCYjIzUhFSMi"
+"BhURFBYzMxUhNTMyNjU1IRUUFjMzFSAfGiUmGR8BRB8aJQEdJRofAUQfGSUlGR/+vB8aJf7jJRofMRcsAeYpFjExFyzFxSwXMTEX"
+"LP4ZKRUxMRcs5OQsFzEAAQAgAAABZALKABcAKUAmAwEBAQJfAAICak0EAQAABV8GAQUFawVOAAAAFwAXJSERJSEHDRsrMzUzMjY1"
+"ETQmIyM1IRUjIgYVERQWMzMVIB8aJSUaHwFEHxokJBofMRcsAeIsFzExFyz+HiwXMQAB/+//EAFmAsoAFwAnQCQDAQEBAl8AAgJq"
+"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"
+"ITIuGidgS0BfNQABAA4AAAJwAsoAGwBfS7AKUFhAIAQBAgEAAQJyBQEBAQNfAAMDak0GAQAAB18IAQcHawdOG0AhBAECAQABAgCA"
+"BQEBAQNfAAMDak0GAQAAB18IAQcHawdOWUAQAAAAGwAbIyMRERMjIQkNHSszNTMyNjURIyIGBwcjNyEXIycmJiMjERQWMzMVmCMa"
+"JVYtIgQGPQUCWAU9BwMjLVYkGyMxFiwCHiohN7u7NyEq/eMsFzEAAQAQ//YC0ALKACUANEAxBwUDAwEBAl8GAQICak0ABAQAYQgB"
+"AABxAE4BACAeHRwbGRQSDQsKCQgGACUBJQkNFisFIiY1ETQmIyM1IRUjIgYVERQWMzI2NRE0JiMjNSEVIyIGFREUBgF6fo4mGR8B"
+"RB8aJVZGSlAlGh8BAiAZJXoKaXoBgSkWMTEXLP58VURNSQGLKRYxMRcs/ndkcwABAAAAAAKxAsoAJQArQCgSAQYAAUwFAwIDAAAB"
+"XwQBAQFqTQAGBmsGTiUkIR8eHRwaIREiBw0ZKxMmJiMjNSEVIyIGFRQWFxMWFhc2NjcTNjY1NCMjNTMVIyIGBwMjVQojFRMBNSUU"
+"GwUEaQoUBQUUDGoDBzEp/CUTFxDNWgJnHhQxMREWCRYJ/sUeTh8dSiIBNgsbCCgxMRwv/bIAAAEAAwAABCACygAvAFVACS0ZEQoE"
+"BwABTEuwIlBYQBYGBAIDAAABXwUDAgEBak0IAQcHawdOG0AaAAMDak0GBAIDAAABXwUBAQFqTQgBBwdrB05ZQAwSEyERLBshESIJ"
+"DR8rEyYmIyM1IRUjIhUUFhcTFhYXNjcTMxMWFhc2Njc3NjY1NCMjNTMVIyIGBwMjAwMjVwkgHg0BOBc8BgNNDBcFDhZ/SIURGAYI"
+"FAxCAwdBF/8THSEOoGmmlHACZCAVMTEwCBsM/vcoXiJESgGs/m8wXR0kXTD7DCEIMDExHDL9tQH4/ggAAQAJAAACtwLKAD0AQEA9"
+"NCUVBgQAAQFMBgQDAwEBAl8FAQICak0KCQcDAAAIXwwLAggIawhOAAAAPQA9OzovLREmIRIbIREmIQ0NHyszNTMyNjc3AyYmIyM1"
+"IRUjIgYVFBcXNzY2NTQmIyM1MxUjIgYHBxMWFjMzFSE1MzI1NCYnJwcGBhUUFjMzFQkGJCsZrKURJx4NATQDIhgZVloKECAXA+QJ"
+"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"
+"NjY3JiY1NDYzMhYVFAYHFzY2NTUzFSMiBgcGBgcXFhYzMxUjJwYGAzY2NTQmIyIGFRQWEzI2NycGBhUUFgECZXIpQSQhHlZST1FB"
+"QH4FBbMQICkICRILTgwkFgqjPB9VIh8fGh8bHBgSKj0TsSAZOQlVTzE/Jg4mPiM6RUQvMD8cfxc1GCcxFB0bMhRKCwoxPB0oAXQT"
+"LiQcKCUfGy/+qRwVthQ6KS1DAAMAJv/2AgkC1AAPABgAIQA2QDMfHhMSBAMCAUwAAgIBYQABAStNBQEDAwBhBAEAACwAThoZAQAZ"
+"IRohFxUJBwAPAQ8GBxYrBSImJjU0NjYzMhYWFRQGBgMUFzcmJiMiBhMyNjU0JwcWFgEYWGowMGpZU2ozM2q+Ac0ILi0/LGo+KwHM"
+"CS4KXKZvb6RaWqVvb6VcAXAlH81RV6D+PKKRIRzMT1UAAQAAAO0AygAYAPwAFQACAJgA/ACNAAABiQ4MAAcABAAAAAAAAAAzAFsA"
+"xwE8AfYCtQLQAvADDwNHA3EDlwOyA9UD7wQxBG4E1AU/BYsGEQaRBtEHOAeYB9UIFggsCFcIbAjaCcQKIAqeCwELbwv/DHoM2g0+"
+"DXUNrQ4TDmsOxg8TD1UPvhAUEJMRCxFkEbMSAhJ1EukTTBOQE7kT0xP8FCMUQhRtFSEVwRYiFr4XDRd8GLsZFRlmGbEaGRpOGsUb"
+"GxtXG/wcoB0OHYId5R5mHrMfFh+JH+YgVyCnIMAhDSFSIlEi1CNbI4EjwSQMJCgkOiRMJHYkkSS4JNMk5CUxJbIl9iZbJpknGCd6"
+"J68n3ijPKcMqyCtPK9AsKiyLLOktKi2WLfcubS7QLwcvPC+fL/MwBTBfMKww7jE9MY4x7zJiMrszCjNWM8k0PjSiNP41DjUeNS41"
+"PjVONV41bjV+NYY1wzXLNdM12zXjNes18zX7NgM2VTaQNw83HjdyN4E3iTeYN6A3rze3OAY4DjgWOB44JjguODY4PjhGOFU4ZDhz"
+"OII4kTigOK84vjjNONw46jj4OQY5FDkiOTA5PjlMOVo5aDl3OYY5lTmkObM5wjnROeA57zn+Og06HDpAOmM6tDsCOy47WjuNO647"
+"zjw2PEU8cDx/PKk9TD2eAAEAAAACAQbopOLEXw889QAHA+gAAAAA3AblaAAAAADcC5dn/T7+ewrtBB8AAAAGAAIAAAAAAAACTQBY"
+"AQQAAAFrAGoB1gA/Ai8AGwIvADQDhgAmAwsAKwEHAD8BfAA5AXwAIAH1ACUCLwBBARUAJwE2ABkBFQBAASAAAAIvACYCLwAzAi8A"
+"LQIvACcCLwAPAi8ALgIvADMCLwAyAi8AJAIvACkBKQBKASkANAIvAEECLwBAAi8AQQIJACMDmQA4At8AAgKZACACiAA4AvAAIAKC"
+"ACACYQAgAuwAOAMpACABhAAgAX7/7wLRACACggAgA7MAIAMLACADAgA3AnEAIAMCADcCsAAgAjoAJQJ+AA4C4AAQArEAAAQjAAMC"
+"wQAJApv//gJ+ACgBigBkASAAAAGKACUCLwAwAcv/+wE3ACgCSQAvAnwAEQICADICfAAxAi0AMgGJABYCKAAKAo8AEQFUABMBSP/v"
+"AmkAEQFQAA8DygAXApMAFwJXADICeQAPAnsAMQH3ABkB2gAkAYEAFAKPABkCVAACA1r//wJsAAkCPgACAgoAGwG1ACYCLwD1AbUA"
+"JgIvADEBlgAfAZAAJwGQACIBFQBAAZAALQGmACMCLwBNAoIAIAGvAA8A5QAoAfT/+wENACcAPv9IAawADwGQABABkAAiAZAALAGQ"
+"ACEBkAAkAZAAKwGQACgBVAATAUj/+QLmABYEFwAWBBYAFgK6ABYCuQAWAn0AAgI8AB0COwA1AooAHQIwAB0CEwAdAoYANQK7AB0B"
+"WAAdAVj/9AJvAB0CJQAdAiUAHQMoABwCnQAcApwANQIgAB0CnAA1AlAAHQHtACACLwASAnsADwJKAAADfQADAlgAAwI/AAACNgAk"
+"AaoACwGQAAsA2wAKAncADwGsAA8BmwAKATQAFwD6AA0CRwAyAegAFAIIAB4CDQAXAiwADQIPACgCMQAyAhMAKAI7ACoCMQAsAkcA"
+"MgGtABYCBwAdAgoAGQIsAA0CCwAoAjMAMAIWACwCOwAqAjMALwJHADICRwA7AkcAOQJHADICRwAfAkcARwJHAEICRwA2AkcAMAJH"
+"ADUBkAAkAZAALQGQACcBkAAiAZAAEAGQACIBkAArAZAALAGQACEBkAAoAZAAJAGQAC0BkAAnAZAAIgGQABABkAAiAZAAKwGQACwB"
+"kAAhAZAAKAGQACQBkAAtAZAAJwGQACIBkAAQAZAAIgGQACsBkAAsAZAAIQGQACgA+gA9APr/7AD6AD0A+v/sAY4AJAGOACwBXwBQ"
+"AV8AJAFSAF4BVQA1AVUAHgHXACMBjQAeAY0AHgGNAB4BjQAeAp8AKwIvACYAAQAABC3+2wAACxX9Pv2XCu0AAQAAAAAAAAAAAAAA"
+"AAAAAO0ABAJpAlgABQAAAooCWAAAAEsCigJYAAABXgAyAUIAAAICBwIGBQUCAgSAAAADAAAAAAAAAAAAAAAAR09PRwFAACAgGQQt"
+"/tsAAAQtASUAAAABAAAAAAIYAsoAAAAgAAQAAAACAAAAAwAAABQAAwABAAAAFAAEAEAAAAAMAAgAAgAEAH4AtwDXIBMgGf//AAAA"
+"IAC3ANcgEyAZ////4f+s/4/gV+BSAAEAAAAAAAAAAAAAAACwACwgsABVWEVZICBLuAAOUUuwBlNaWLA0G7AoWWBmIIpVWLACJWG5"
+"CAAIAGNjI2IbISGwAFmwAEMjRLIAAQBDYEItsAEssCBgZi2wAiwjISMhLbADLCBkswMUFQBCQ7ATQyBgYEKxAhRDQrElA0OwAkNU"
+"eCCwDCOwAkNDYWSwBFB4sgICAkNgQrAhZRwhsAJDQ7IOFQFCHCCwAkMjQrITARNDYEIjsABQWGVZshYBAkNgQi2wBCywAyuwFUNY"
+"IyEjIbAWQ0MjsABQWGVZGyBkILDAULAEJlqyKAENQ0VjRbAGRVghsAMlWVJbWCEjIRuKWCCwUFBYIbBAWRsgsDhQWCGwOFlZILEB"
+"DUNFY0VhZLAoUFghsQENQ0VjRSCwMFBYIbAwWRsgsMBQWCBmIIqKYSCwClBYYBsgsCBQWCGwCmAbILA2UFghsDZgG2BZWVkbsAIl"
+"sAxDY7AAUliwAEuwClBYIbAMQxtLsB5QWCGwHkthuBAAY7AMQ2O4BQBiWVlkYVmwAStZWSOwAFBYZVlZIGSwFkMjQlktsAUsIEUg"
+"sAQlYWQgsAdDUFiwByNCsAgjQhshIVmwAWAtsAYsIyEjIbADKyBksQdiQiCwCCNCsAZFWBuxAQ1DRWOxAQ1DsAlgRWOwBSohILAI"
+"QyCKIIqwASuxMAUlsAQmUVhgUBthUllYI1khWSCwQFNYsAErGyGwQFkjsABQWGVZLbAHLLAJQyuyAAIAQ2BCLbAILLAJI0IjILAA"
+"I0JhsAJiZrABY7ABYLAHKi2wCSwgIEUgsA5DY7gEAGIgsABQWLBAYFlmsAFjYESwAWAtsAossgkOAENFQiohsgABAENgQi2wCyyw"
+"AEMjRLIAAQBDYEItsAwsICBFILABKyOwAEOwBCVgIEWKI2EgZCCwIFBYIbAAG7AwUFiwIBuwQFlZI7AAUFhlWbADJSNhRESwAWAt"
+"sA0sICBFILABKyOwAEOwBCVgIEWKI2EgZLAkUFiwABuwQFkjsABQWGVZsAMlI2FERLABYC2wDiwgsAAjQrMNDAADRVBYIRsjIVkq"
+"IS2wDyyxAgJFsGRhRC2wECywAWAgILAPQ0qwAFBYILAPI0JZsBBDSrAAUlggsBAjQlktsBEsILAQYmawAWMguAQAY4ojYbARQ2Ag"
+"imAgsBEjQiMtsBIsS1RYsQRkRFkksA1lI3gtsBMsS1FYS1NYsQRkRFkbIVkksBNlI3gtsBQssQASQ1VYsRISQ7ABYUKwEStZsABD"
+"sAIlQrEPAiVCsRACJUKwARYjILADJVBYsQEAQ2CwBCVCioogiiNhsBAqISOwAWEgiiNhsBAqIRuxAQBDYLACJUKwAiVhsBAqIVmw"
+"D0NHsBBDR2CwAmIgsABQWLBAYFlmsAFjILAOQ2O4BABiILAAUFiwQGBZZrABY2CxAAATI0SwAUOwAD6yAQEBQ2BCLbAVLACxAAJF"
+"VFiwEiNCIEWwDiNCsA0jsAlgQiBgtxgYAQARABMAQkJCimAgsBQjQrABYbEUCCuwiysbIlktsBYssQAVKy2wFyyxARUrLbAYLLEC"
+"FSstsBkssQMVKy2wGiyxBBUrLbAbLLEFFSstsBwssQYVKy2wHSyxBxUrLbAeLLEIFSstsB8ssQkVKy2wKywjILAQYmawAWOwBmBL"
+"VFgjIC6wAV0bISFZLbAsLCMgsBBiZrABY7AWYEtUWCMgLrABcRshIVktsC0sIyCwEGJmsAFjsCZgS1RYIyAusAFyGyEhWS2wICwA"
+"sA8rsQACRVRYsBIjQiBFsA4jQrANI7AJYEIgYLABYbUYGAEAEQBCQopgsRQIK7CLKxsiWS2wISyxACArLbAiLLEBICstsCMssQIg"
+"Ky2wJCyxAyArLbAlLLEEICstsCYssQUgKy2wJyyxBiArLbAoLLEHICstsCkssQggKy2wKiyxCSArLbAuLCA8sAFgLbAvLCBgsBhg"
+"IEMjsAFgQ7ACJWGwAWCwLiohLbAwLLAvK7AvKi2wMSwgIEcgILAOQ2O4BABiILAAUFiwQGBZZrABY2AjYTgjIIpVWCBHICCwDkNj"
+"uAQAYiCwAFBYsEBgWWawAWNgI2E4GyFZLbAyLACxAAJFVFixDgZFQrABFrAxKrEFARVFWDBZGyJZLbAzLACwDyuxAAJFVFixDgZF"
+"QrABFrAxKrEFARVFWDBZGyJZLbA0LCA1sAFgLbA1LACxDgZFQrABRWO4BABiILAAUFiwQGBZZrABY7ABK7AOQ2O4BABiILAAUFiw"
+"QGBZZrABY7ABK7AAFrQAAAAAAEQ+IzixNAEVKiEtsDYsIDwgRyCwDkNjuAQAYiCwAFBYsEBgWWawAWNgsABDYTgtsDcsLhc8LbA4"
+"LCA8IEcgsA5DY7gEAGIgsABQWLBAYFlmsAFjYLAAQ2GwAUNjOC2wOSyxAgAWJSAuIEewACNCsAIlSYqKRyNHI2EgWGIbIVmwASNC"
+"sjgBARUUKi2wOiywABawFyNCsAQlsAQlRyNHI2GxDABCsAtDK2WKLiMgIDyKOC2wOyywABawFyNCsAQlsAQlIC5HI0cjYSCwBiNC"
+"sQwAQrALQysgsGBQWCCwQFFYswQgBSAbswQmBRpZQkIjILAKQyCKI0cjRyNhI0ZgsAZDsAJiILAAUFiwQGBZZrABY2AgsAErIIqK"
+"YSCwBENgZCOwBUNhZFBYsARDYRuwBUNgWbADJbACYiCwAFBYsEBgWWawAWNhIyAgsAQmI0ZhOBsjsApDRrACJbAKQ0cjRyNhYCCw"
+"BkOwAmIgsABQWLBAYFlmsAFjYCMgsAErI7AGQ2CwASuwBSVhsAUlsAJiILAAUFiwQGBZZrABY7AEJmEgsAQlYGQjsAMlYGRQWCEb"
+"IyFZIyAgsAQmI0ZhOFktsDwssAAWsBcjQiAgILAFJiAuRyNHI2EjPDgtsD0ssAAWsBcjQiCwCiNCICAgRiNHsAErI2E4LbA+LLAA"
+"FrAXI0KwAyWwAiVHI0cjYbAAVFguIDwjIRuwAiWwAiVHI0cjYSCwBSWwBCVHI0cjYbAGJbAFJUmwAiVhuQgACABjYyMgWGIbIVlj"
+"uAQAYiCwAFBYsEBgWWawAWNgIy4jICA8ijgjIVktsD8ssAAWsBcjQiCwCkMgLkcjRyNhIGCwIGBmsAJiILAAUFiwQGBZZrABYyMg"
+"IDyKOC2wQCwjIC5GsAIlRrAXQ1hQG1JZWCA8WS6xMAEUKy2wQSwjIC5GsAIlRrAXQ1hSG1BZWCA8WS6xMAEUKy2wQiwjIC5GsAIl"
+"RrAXQ1hQG1JZWCA8WSMgLkawAiVGsBdDWFIbUFlYIDxZLrEwARQrLbBDLLA6KyMgLkawAiVGsBdDWFAbUllYIDxZLrEwARQrLbBE"
+"LLA7K4ogIDywBiNCijgjIC5GsAIlRrAXQ1hQG1JZWCA8WS6xMAEUK7AGQy6wMCstsEUssAAWsAQlsAQmICAgRiNHYbAMI0IuRyNH"
+"I2GwC0MrIyA8IC4jOLEwARQrLbBGLLEKBCVCsAAWsAQlsAQlIC5HI0cjYSCwBiNCsQwAQrALQysgsGBQWCCwQFFYswQgBSAbswQm"
+"BRpZQkIjIEewBkOwAmIgsABQWLBAYFlmsAFjYCCwASsgiophILAEQ2BkI7AFQ2FkUFiwBENhG7AFQ2BZsAMlsAJiILAAUFiwQGBZ"
+"ZrABY2GwAiVGYTgjIDwjOBshICBGI0ewASsjYTghWbEwARQrLbBHLLEAOisusTABFCstsEgssQA7KyEjICA8sAYjQiM4sTABFCuw"
+"BkMusDArLbBJLLAAFSBHsAAjQrIAAQEVFBMusDYqLbBKLLAAFSBHsAAjQrIAAQEVFBMusDYqLbBLLLEAARQTsDcqLbBMLLA5Ki2w"
+"TSywABZFIyAuIEaKI2E4sTABFCstsE4ssAojQrBNKy2wTyyyAABGKy2wUCyyAAFGKy2wUSyyAQBGKy2wUiyyAQFGKy2wUyyyAABH"
+"Ky2wVCyyAAFHKy2wVSyyAQBHKy2wViyyAQFHKy2wVyyzAAAAQystsFgsswABAEMrLbBZLLMBAABDKy2wWiyzAQEAQystsFssswAA"
+"AUMrLbBcLLMAAQFDKy2wXSyzAQABQystsF4sswEBAUMrLbBfLLIAAEUrLbBgLLIAAUUrLbBhLLIBAEUrLbBiLLIBAUUrLbBjLLIA"
+"AEgrLbBkLLIAAUgrLbBlLLIBAEgrLbBmLLIBAUgrLbBnLLMAAABEKy2waCyzAAEARCstsGksswEAAEQrLbBqLLMBAQBEKy2wayyz"
+"AAABRCstsGwsswABAUQrLbBtLLMBAAFEKy2wbiyzAQEBRCstsG8ssQA8Ky6xMAEUKy2wcCyxADwrsEArLbBxLLEAPCuwQSstsHIs"
+"sAAWsQA8K7BCKy2wcyyxATwrsEArLbB0LLEBPCuwQSstsHUssAAWsQE8K7BCKy2wdiyxAD0rLrEwARQrLbB3LLEAPSuwQCstsHgs"
+"sQA9K7BBKy2weSyxAD0rsEIrLbB6LLEBPSuwQCstsHsssQE9K7BBKy2wfCyxAT0rsEIrLbB9LLEAPisusTABFCstsH4ssQA+K7BA"
+"Ky2wfyyxAD4rsEErLbCALLEAPiuwQistsIEssQE+K7BAKy2wgiyxAT4rsEErLbCDLLEBPiuwQistsIQssQA/Ky6xMAEUKy2whSyx"
+"AD8rsEArLbCGLLEAPyuwQSstsIcssQA/K7BCKy2wiCyxAT8rsEArLbCJLLEBPyuwQSstsIossQE/K7BCKy2wiyyyCwADRVBYsAYb"
+"sgQCA0VYIyEbIVlZQiuwCGWwAyRQeLEFARVFWDBZLQBLuADIUlixAQGOWbABuQgACABjcLEAB0JAC5ODcwBdUQA9LQkAKrEAB0JA"
+"FIgIeAhoCGICVgZKBkIEMggkBwkKKrEAB0JAFJAGgAZwBmUAXARQBEYCOgYrBQkKKrEAEEJBCyJAHkAaQBjAFcASwBDADMAJQAAJ"
+"AAsqsQAZQkELAEAAQABAAEAAQABAAEAAQABAAAkACyq5AAMAAESxJAGIUViwQIhYuQADAGREsSgBiFFYuAgAiFi5AAMAAERZG7En"
+"AYhRWLoIgAABBECIY1RYuQADAABEWVlZWVlAFIoGegZqBmQBWARMBEQCNAYmBQkOKrgB/4WwBI2xAgBEswVkBgBERAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIUAhQA7ADsCygAA"
+"AhgAAP8QAtT/9gIk//b/EACFAIUAOwA7Asr/9gMJAhj/9v8QAtX/9gMJAiP/9v8QAIcAhwA7ADsCOwAAAkX/9gCHAIcAOwA7AjsC"
+"OwAAAAACOwJF//b/PABiAGIAKwArAWgA6P+g/xABaADo/5r/EABiAGIAKwArAR8BHwCFAIUAOwA7AsoAAAL4AhgAAP8QAtX/9gL+"
+"AiT/9v8QAFYAVgAjACMBSf+eAWgA4v+g/xABU/+XAWwA6f+a/xAAVgBWACMAIwLLAYMC5wJhAR8AjwLrAXwC6wJoARkAjwAAAAcA"
+"WgADAAEECQAAAF4AAAADAAEECQABACYAXgADAAEECQACAA4AhAADAAEECQADADoAkgADAAEECQAEACYAXgADAAEECQAFALAAzAAD"
+"AAEECQAGACQBfABDAG8AcAB5AHIAaQBnAGgAdAAgADIAMAAxADUAIABHAG8AbwBnAGwAZQAgAEwATABDAC4AIABBAGwAbAAgAFIA"
+"aQBnAGgAdABzACAAUgBlAHMAZQByAHYAZQBkAC4ATgBvAHQAbwAgAFMAZQByAGkAZgAgAFMAZQBtAGkAQgBvAGwAZABSAGUAZwB1"
+"AGwAYQByADIALgAwADAANAA7AEcATwBPAEcAOwBOAG8AdABvAFMAZQByAGkAZgAtAFMAZQBtAGkAQgBvAGwAZABWAGUAcgBzAGkA"
+"bwBuACAAMgAuADAAMAA0ADsAIAB0AHQAZgBhAHUAdABvAGgAaQBuAHQAIAAoAHYAMQAuADgALgAzACkAIAAtAGwAIAA4ACAALQBy"
+"ACAANQAwACAALQBHACAAMgAwADAAIAAtAHgAIAAxADQAIAAtAEQAIABsAGEAdABuACAALQBmACAAbgBvAG4AZQAgAC0AYQAgAHEA"
+"cwBxACAALQBYACAAIgAiAE4AbwB0AG8AUwBlAHIAaQBmAC0AUwBlAG0AaQBCAG8AbABkAAAAAwAAAAAAAP+cADIAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAABAAH//wAPAAEAAAAMAAAARgAAAAIACQAiADsAAQBCAFsAAQBgAGAAAQBlAGUAAQBnAGgAAQBtAG0AAQB1AHYA"
+"AQB3AHsAAgB8AJ4AAQAOAAUAGAAgACoAOABAAAIAAQB3AHsAAAABAAQAAQFWAAIAEAAGAAECnAACAAYACgABAU4AAQKbAAEABAAB"
+"AUwAAQAEAAEBUQAAAAEAAAAKADAAPgAEREZMVAAaY3lybAAaZ3JlawAabGF0bgAaAAQAAAAA//8AAQAAAAFrZXJuAAgAAAABAAAA"
+"AQAEAAIACAACAAoBzAABAFIABAAAACQAtACeALQA5AC6ALoAwADKANAA2gDkAOoA8AD6AQABCgEQARoBIAEuATQBfAFSAWABfAFm"
+"AXwBfAGaAYIBggGIAZoBoAGmAawAAQAkAAMABwAIAAsADQAPACEAIgAnAC0AMQAzADUANgA3ADgAOgBIAFcAfAB9AH8AgQCHAIsA"
+"jACNAI8AkACSAJMAlACVANsA3QDrAAUAIP/iADX/4gA3/9gAOP/YADr/4gABAEj/2AABAFf/ugACACL/4gA6//YAAQBX/8QAAgAH"
+"/+wAIf/YAAIAV//sAGP/7AABAAf/9gABAFf/9gACAAf/9gAh/+IAAQAh//YAAgAH/+IAIf/OAAEAIf/OAAIAB//2ACH/2AABADj/"
+"7AADAA3/zgAP/7oAIv/EAAEA5v/sAAcAA//2AAj/9gB8//YAkP/2AJL/7ACT/+wAlf/sAAMADf/OAA//zgB8/9gAAQBj/+IABQAN"
+"/8QAD//EACL/zgA4/+wAfP/iAAEAlP/2AAEA6//sAAQAfv/2AIL/9gCL//YAjf/2AAEA6//2AAEA3AA+AAEA3gA+AAUAkP/sAJH/"
+"9gCS/+IAk//iAJX/7AACDmIABAAADugQTgAvACcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/sAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAA/9gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/sAAD/ugAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAP/EAAAAAAAAAAAAAAAAAAAAAAAA/8QAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAD/7AAA/+z/4gAAAAAAAAAA"
+"AAAAAAAAAAAAAAAA/+wAAP/sAAAAAAAAAAAAAAAA/+wAAAAA/+wAAP/sAAD/7AAAAAD/9v/s/+wAAAAA//YAAP/O/8T/ugAAAAD/"
+"zgAAAAD/2P/i/+wAAAAAAAAAAP+6AAD/ugAA/7AAAAAAAAAAAAAA/7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/xAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/EAAAAAAAAAAAAAAAAAAAAAAAA/8QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/"
+"7AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/sAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAA//YAAAAAAAAAAAAAAAD/9gAA"
+"/+L/4gAAAAD/9gAAAAD/7AAA//YAAAAA//YAAP/iAAAAAAAA/+wAAAAAAAAAAAAA/+IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+IAAAAAAAAAAAAA/+wAAAAAAAAAAAAA"
+"AAD/4gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//YAAAAAAAAA"
+"AAAAAAD/9gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/7AAAAAD/9gAA"
+"/+IAAAAA//YAAAAA/87/xAAAAAD/2AAAAAD/3QAA/+IAAAAAAAAAAP+wAAAAAAAA/7oAAAAAAAAAAAAA/6YAAAAAAAAAAAAA/84A"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/6YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP+6AAD/4v/E"
+"/7r/4gAAAAAAAAAAAAD/xAAAAAAAAP/E/+wAAP/s/+wAAAAAAAAAAAAA/7AAAAAA//YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/a"
+"AAD/7P/i/8T/4gAAAAAAAAAAAAD/zgAAAAAAAP/7AAAAAP/sAAAAAAAAAAAAAAAA/6YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAA/+wAAAAAAAAAAAAAAAD/9v/s/+z/7AAAAAD/7AAAAAD/7P/2/+wAAAAAAAAAAP/sAAAAAAAAAAAAAAAA/+wAAAAA"
+"/+wAAAAAAAAAAAAA/87/9gAAAAAAAAAAAAD/2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/8QAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/7AAAAAD/9gAAAAD/9gAA//YAAAAAAAAAAP/sAAAAAAAA//YAAAAA"
+"AAAAAAAA/+wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/iAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAA/9j/7AAAAAAAAAAAAAD/3QAAAAAAAAAAAAAAAP/2AAAAAAAAAAAAAAAA/84AAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/7oAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAD/4gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/9gAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/9gAAAAD/9gAA//YAAAAAAAAA"
+"AAAAAAAAAAAA//YAAAAAAAAAAAAAAAAAAAAAAAD/7AAAAAD/9gAA/+wAAAAA/+wAAP/O/6b/sAAAAAD/xAAAAAD/zv/E/9gAAAAA"
+"AAAAAP+mAAAAAAAAAAD/9gAAAAAAAAAA/5IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/7AAAAAD/7AAA/+wA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/EAAD/7P+6/7r/4gAAAAAAAAAAAAD/sAAAAAAAAP/OAAAAAP/s/+IAAAAA"
+"AAAAAAAA/6YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/+z/7AAAAAAAAAAA"
+"AAD/9gAAAAAAAAAAAAAAAP/sAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//sAAAAAAAAAAAAAAAD/"
+"8QAAAAD/8QAA//YAAAAAAAAAAP/YAAAAAAAA/+IAAAAAAAAAAAAAAAAAAAAAAAAAAP/sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAA/34AAAAAAAAAHgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAD/4gAAAAD/4gAA/90AAAAAAAAAAAAAAAAAAAAA/7AAAAAAAAAAAAAAAAAAAP/sAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/7AAAAAD/9gAA//YAAAAA"
+"AAAAAP/s/+z/4gAAAAD/7AAAAAD/7P/2//YAAAAAAAAAAP/iAAD/7AAAAAAAAAAAAAAAAAAA/+IAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAP/i/7r/xAAAAAD/4gAAAAD/4v/2/+IAAAAAAAAAAP/OAAD/sAAA/8QAAAAAAAAAAAAA/84AAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFAAAAAAAAAAAAAAAAP/YAAD/7P/i"
+"/5wAAAAAAAAAAAAAAAAAAAAAAAAAAP/OAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/sAAAA"
+"AAAA/7D/7AAAAAAAAAAAAAD/ugAAAAAAAAAAAAAAAP/2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAD/9gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUABaAFAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAA/84AAAAAAAAAAAAAAAD/ugAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/4gAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAD/7AAAAAAAAAAAAAAAAAAAAAAAAP/OAAAAAAAA//YAAAAAAAAAAP/iAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAP/sAAD/7AAAAAAAAP/sAAAAAAAA//YAAP/iAAAAAAAAAAD/4gAAAAD/4v/i/+wAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAAAA/+wAAAAAAAAAAAAAAAAAAP/s/+z/2AAAAAAAAAAAAAAAAP/2AAAAAAAAAAD/7P/iAAD/7AAA"
+"AAAAAAAA/+wAAAAA/9gAAP/EAAD/7P/E/7D/4gAAAAAAAAAAAAD/pgAAAAAAAP/YAAAAAP/sAAAAAAAAAAAAAAAA/5IAAAAA//YA"
+"AAAAAAAAAAAAAAAAAAAAAAAAAP/YAAAAAP/Y/7r/7AAAAAAAAAAAAAD/ugAAAAAAAAAAAAAAAP/2AAAAAAAAAAAAAAAA/4gAAAAA"
+"//YAAAAAAAAAAAAAAAAAAAAAAAAAAQBBAAMACAAJAAsADQAPACIAIwAlACYAJwAoACwALQAvADAAMQAyADMANAA1ADYANwA4ADkA"
+"OgA7ADwAQgBDAEYARwBJAEwATgBPAFAAUQBTAFQAWABaAFwAawB3AHwAfgB/AIAAggCFAIYAhwCLAI0AjgCPAJAAkQCSAJMAlQDf"
+"AOEA5AACADsAAwADACYACAAIACYACQAJACMACwALACkADQANABcADwAPABcAIgAiAAMAIwAjACwAJQAlAAIAJgAmAAUAJwAnAC4A"
+"KAAoABsALAAsACsALQAtACIALwAvABoAMAAwAAIAMQAxACkAMgAyAAIAMwAzACEANAA0AA8ANQA1AA4ANgA2AAgANwA3AC0AOAA4"
+"ABkAOQA5ACoAOgA6AAwAOwA7ABgAPAA8ACMAQwBDAAEARgBGAAQARwBHACgATABMAB8AUABRAAEAUwBTAB0AVABUAA0AWABYABQA"
+"WgBaAAsAXABcACMAawBrACUAdwB3ACgAfAB8AAoAfgB+ABIAfwB/AAYAgACAAAcAggCCABYAhQCFACAAhgCGACcAhwCHAB4AiwCL"
+"AAYAjQCNAAYAjgCOABwAjwCPABEAkACQABUAkQCRAAkAkgCTABAAlQCVABMA3wDfACQA4QDhACQA5ADkACQAAQADAJQAIAAAAAAA"
+"AAAAACAAAAAfAB4AAAAaAAAAGgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAiAAAAAAAAAA4AAAAFAAIAAwACAAIAAgADAAIAAgAk"
+"AAIAAgACAAIAAwACAAMAAgARAA4ACAAmABwAIwAPABsAAAAAAB8AAAAAAAAABAAKAAEAAQABAAAAAQAKABkAAAAKAAoACQAJAAEA"
+"CQABAAkAEAAYAAcAAAAWACUADQAUAAAAAAAfAAAAAAAAAAAAAAAAAAAAAAACAAoAAAAAAB4AAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"AAAAAAAAAAAAAAAMAAAABgAAAAAAAAAGAAAAAAAhAAAAAAAAAAAAAAAGAAAABgAAABMAFwALABIAEgAAABUAHQAAAAEAAAAKAIAB"
+"VAAEREZMVAAaY3lybAAaZ3JlawAabGF0bgAeAA4AAAAKAAFDQVQgADAAAP//ABAAAAABAAIAAwAEAAUABgAIAAkACgALAAwADQAO"
+"AA8AEAAA//8AEQAAAAEAAgADAAQABQAGAAcACAAJAAoACwAMAA0ADgAPABAAEWFhbHQAaGMyc2MAcGNhc2UAdmRub20AfGZyYWMA"
+"gmxpZ2EAjGxudW0AkmxvY2wAmG51bXIAnm9udW0ApG9yZG4AqnBudW0AsHNtY3AAtnN1YnMAvHN1cHMAwnRudW0AyHplcm8AzgAA"
+"AAIAAAABAAAAAQAVAAAAAQAXAAAAAQAJAAAAAwAKAAsADAAAAAEAGAAAAAEAEQAAAAEAAgAAAAEACAAAAAEAFAAAAAEADwAAAAEA"
+"EgAAAAEAFgAAAAEABgAAAAEABwAAAAEAEwAAAAEAGQAaADYBCgOGA9QD9AQUBDQEngUOBOwE+gUOBRwFWgVaBXIFugXcBfQGOgZ6"
+"BsAHUAfgCDoIfgABAAAAAQAIAAIAegA6AOMA6wBsAOYAfQB+AH8AgACBAIIAgwCEAIUAhgCHAIkAigCMAI0AjgCPAJAAkQCSAJMA"
+"lACVAJYA4QDiAH0AfgB/AIAAgQCCAI0AjgCRAJIAkwCUAJUAlgDfAOAAiACIAL0AvgC/AMAAwQDCAMMAxADFAMYAAgANAAIAAgAA"
+"AAcABwABABAAEAACACAAIAADACMALwAEADEAPAARAD4APgAdAEMASAAeAFIAUwAkAFYAXAAmAF4AXgAtAGcAaAAuAMcA0AAwAAMA"
+"AAABAAgAAQI0ADoAegCCAIoAkACeAKwAugDIANYA5ADyAQABDgEcASIBVAEiASgBLgE0AToBQAFGAUwBVAFaAWABZgFsAXIBeAF+"
+"AYQBigGQAZYBnAGiAagBsAG4AcAByAHQAdgB4AHoAfAB+AH+AgQCCgIQAhYCHAIiAigCLgADANsA3QDkAAMA3ADeAOUAAgDpAOoA"
+"BgByAJ8AswC9AMcA0QAGAGQAoAC0AL4AyADSAAYAYQChALUAvwDJANMABgBiAKIAtgDAAMoA1AAGAG4AowC3AMEAywDVAAYAbwCk"
+"ALgAwgDMANYABgBzAKUAuQDDAM0A1wAGAHAApgC6AMQAzgDYAAYAcQCnALsAxQDPANkABgB0AKgAvADGANAA2gACAOcA6AACAGAA"
+"fAACAIMAlwACAHUAhAACAHYAhQACAIYAmAACAIcAmQACAIkAmgADAG0AigCbAAIAZQCLAAIAjACcAAIAjwCdAAIAkACeAAIAEQCp"
+"AAIAEgCqAAIAEwCrAAIAFACsAAIAFQCtAAIAFgCuAAIAFwCvAAIAGACwAAIAGQCxAAIAGgCyAAMAEQCfALMAAwASAKAAtAADABMA"
+"oQC1AAMAFACiALYAAwAVAKMAtwADABYApAC4AAMAFwClALkAAwAYAKYAugADABkApwC7AAMAGgCoALwAAgCfAKkAAgCgAKoAAgCh"
+"AKsAAgCiAKwAAgCjAK0AAgCkAK4AAgClAK8AAgCmALAAAgCnALEAAgCoALIAAgAKAAkACgAAAAwADAACABEAGgADAB4AHgANACIA"
+"IgAOADAAMAAPAEIAQgAQAEkAUQARAFQAVQAaAJ8AvAAcAAYAAAADAAwAIAA0AAMAAAACAFIAPAABAFIAAQAAAAMAAwAAAAIAXgAo"
+"AAEAXgABAAAABAADAAAAAgBqABQAAQBqAAEAAAAFAAEAAQBjAAQAAAABAAgAAQAIAAEADgABAAEATQABAAQAaAACAGMABAAAAAEA"
+"CAABAAgAAQAOAAEAAQAtAAEABABnAAIAYwAEAAAAAQAIAAEACAABAA4AAQABAIcAAQAEAIgAAgBjAAEAAAABAAgAAgAyABYA2wDc"
+"AOkA0QDSANMA1ADVANYA1wDYANkA2gDnAJcAmACZAJoAmwCcAJ0AngABABYACQAKAAwAEQASABMAFAAVABYAFwAYABkAGgAeAEkA"
+"TABNAE4ATwBRAFQAVQABAAAAAQAIAAIAJAAPAN0A3gDqAHIAZABhAGIAbgBvAHMAcABxAHQA6ABtAAEADwAJAAoADAARABIAEwAU"
+"ABUAFgAXABgAGQAaAB4ATwABAAAAAQAIAAEAtACsAAEAAAABAAgAAQAGAFwAAQABABAAAQAAAAEACAABAJIAtgAGAAAAAgAKACIA"
+"AwABABIAAQBCAAAAAQAAAA0AAQABAGwAAwABABIAAQAqAAAAAQAAAA4AAgABAL0AxgAAAAEAAAABAAgAAQAG//YAAgABAMcA0AAA"
+"AAYAAAACAAoAJAADAAEALAABABIAAAABAAAAEAABAAIAIgBCAAMAAQASAAEAHAAAAAEAAAAQAAIAAQARABoAAAABAAIAMABQAAEA"
+"AAABAAgAAgAOAAQAYABlAGAAZQABAAQAIgAwAEIAUAABAAAAAQAIAAEABv9oAAIAAQCpALIAAAABAAAAAQAIAAIALgAUAJ8AoACh"
+"AKIAowCkAKUApgCnAKgAqQCqAKsArACtAK4ArwCwALEAsgACAAIAEQAaAAAAswC8AAoAAQAAAAEACAACAC4AFAARABIAEwAUABUA"
+"FgAXABgAGQAaALMAtAC1ALYAtwC4ALkAugC7ALwAAgABAJ8AsgAAAAEAAAABAAgAAgAuABQAswC0ALUAtgC3ALgAuQC6ALsAvACp"
+"AKoAqwCsAK0ArgCvALAAsQCyAAIAAgARABoAAACfAKgACgABAAAAAQAIAAIATgAkAOMA6wDkAOUA5gB8AH0AfgB/AIAAgQCCAIMA"
+"hACFAIYAhwCJAIoAiwCMAI0AjgCPAJAAkQCSAJMAlACVAJYA4QDiAN8A4ACIAAIACQACAAIAAAAHAAcAAQAJAAoAAgAgACAABAAi"
+"ADwABQA+AD4AIABcAFwAIQBeAF4AIgBnAGcAIwABAAAAAQAIAAIATgAkAOMA6wDkAOUA5gDhAOIAfAB9AH4AfwCAAIEAggCDAIQA"
+"hQCGAIcAiQCKAIsAjACNAI4AjwCQAJEAkgCTAJQAlQCWAN8A4ACIAAIACQACAAIAAAAHAAcAAQAJAAoAAgAgACAABAA8ADwABQA+"
+"AD4ABgBCAFwABwBeAF4AIgBoAGgAIwABAAAAAQAIAAIAQgAeAJ8AoAChAKIAowCkAKUApgCnAKgAnwCgAKEAogCjAKQApQCmAKcA"
+"qACfAKAAoQCiAKMApAClAKYApwCoAAIAAgARABoAAACpALwACgAEAAAAAQAIAAEANgABAAgABQAMABQAHAAiACgAeAADAEcASgB5"
+"AAMARwBNAHcAAgBHAHoAAgBKAHsAAgBNAAEAAQBHAAEAAAABAAgAAQAGANsAAQABABEAAA==";

@@ -23,3 +23,10 @@ at bottom of icon (approved, in stage icons).
 Implementation note: stock DuoKit launcher (closed framework) cannot
 match this. Phase 2 = own shell over NFSDUO04 hook table: startMenu,
 buttons/sticks, poolBudget, presents (FPS), anisotropy, placePicture.
+
+Phase 2 implemented 2026-12-21: shell/GowShell.mm + scripts/apply_shell.py.
+Custom shell in front of DuoKit, real DK5.* settings, CONTINUE auto-taps
+Play in stock menu (fallback if not found), FPS/RAM HUD from presents
+counter, Add Disc copies to Documents/Inbox, no credit in launcher.
+Device-verified smooth on stock build before Phase 2; Phase 2 itself
+needs CI + device retest.

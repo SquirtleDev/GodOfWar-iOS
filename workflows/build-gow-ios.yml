@@ -41,6 +41,8 @@ jobs:
           assert meta["Version"] == "1.0" and meta["Resolution"] == 2 and not meta["FrameGeneration"]
           plistlib.dump(meta, open(p, "wb")); print("stage:", meta)
           PY
+      - name: Inject Phase 2 shell
+        run: python3 scripts/apply_shell.py "$RUNNER_TEMP/assets" "$GITHUB_WORKSPACE"
       - name: Convert (DuoKit, A15-patched, upstream pinned)
         run: |
           bash "$RUNNER_TEMP/assets/duokit/convert.sh" \
