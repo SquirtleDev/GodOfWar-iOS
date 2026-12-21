@@ -1,0 +1,9 @@
+*.iso
+*.bin
+*.cue
+*.chd
+*.ipa
+*.zip
+private/
+generated/
+games/

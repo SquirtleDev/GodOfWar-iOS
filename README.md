@@ -1,2 +1,45 @@
-# GodOfWar-iOS
-God of War PS2 native recomp iOS port. DuoKit by b8td.
+# God of War (PS2) → iOS — private build repo
+
+**Credits: DuoKit Converter provided by [b8td](https://github.com/b8td) — thank you!**
+Recompiler: exoteric33/ps2-native-recomp. Renderer: PCSX2 Metal GS.
+
+Private repo. No game files in Git, ever: the disc, the DuoKit assets zip
+(framework + stage art) and the finished IPA live only in private Google
+Drive. CI downloads them, builds on a Mac runner, uploads the IPA back to
+Drive. No Actions artifacts, no Releases.
+
+## Status
+- Linux preview verified 2026-12-21: SCUS_973.99 boots, title / difficulty /
+  opening cliff cutscene render clean, 103 EE units, 423 VU programs,
+  explore round 1 hit 3600-frame limit with 0 new entry points.
+- iOS/device: NOT yet verified. First CI build + iPhone 14 test decides.
+
+## iPhone 14 defaults (stage/game.plist in assets zip)
+- Version **1.0** (Build = CI run number), bundle `com.squirtledev.godofwar`
+- Resolution default **2×** (DuoKit default 3× is heavy for A15), frame
+  generation **off**, native fullscreen, PS2 touch overlay + controller
+  via DuoKit launcher, shaders compiled at build time (Metal23.metallib).
+- convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
+  `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
+
+## Launcher UI
+Approved mock spec is in `LAUNCHER-SPEC.md`. Honest limit: DuoKit's
+launcher is a closed prebuilt framework — it cannot be restyled to the
+mock. Build 1 ships the stock DuoKit launcher (proven touch/settings/
+saves) with our icon/cover/defaults. The approved custom UI needs our own
+launcher shell implementing the NFSDUO04 hook table (documented in
+`tools/apply_duokit.py` inside the assets zip) — phase 2, after the game
+is device-verified. FPS counter / RAM line likewise phase 2 unless the
+stock launcher already shows them (check on device).
+
+## Secrets (Settings → Secrets and variables → Actions)
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`
+(same values as the Ottsel build repo), `DRIVE_ISO_FILE_ID`,
+`DRIVE_ASSETS_FILE_ID`.
+
+## Run
+Actions → **Build God of War iOS IPA** → Run workflow. First build
+30–60+ min (runtime + renderer compile once per runner, so every CI run
+is a "first" build). IPA lands in Drive as `GodOfWar-1.0-build<N>.ipa`.
+Sign/install with your own method, then copy the ISO into the app
+(Files → On My iPhone → God of War), open, CONTINUE/Play.
