@@ -147,3 +147,33 @@ until next CI run + install.
   L3/R3/finger-look extras window root VC is landscape-only too.
 - Not device-verified yet: DKStick hiding against DuoKit pad
   rebuilds, forced rotation from portrait into the editor.
+
+## D-pad pieces only, tighter face buttons, opacity/size (2026-12-21 night)
+
+- D-pad: circle behind the buttons removed everywhere we control.
+  Editor draws only the four DualShock 2 directional pieces (gaps,
+  angled inner corners, center dip). In game the shell clears
+  DKDPad's backing and hides any full-size circular base layer,
+  keeping the pieces (if DuoKit draws the base in drawRect instead
+  of a sublayer, that part needs a device screenshot to confirm).
+- Face buttons closer together like a DualShock diamond: editor
+  defaults triangle/square/circle/cross at ~56pt center offset
+  (was spread to the screen edges); in game the DKFaceButtons
+  cluster gets an extra 0.85 scale on top of the size setting so
+  the four shape buttons sit tight. R3 default moved clear of cross.
+- Opacity + Size settings: sliders in the Touch Layout bottom bar
+  (second row, live preview; launcher Settings panel is full at
+  9 rows, and the Touch controls row now reads the opacity %).
+  - Opacity `GOW.controlOpacity`, 15-100%, **default 35%** — pretty
+    transparent out of the box so the game shows through.
+  - Size `GOW.controlSize`, 70-130%, default 100%.
+  - Editor preview matches: container alpha = opacity (dimmed
+    further while hidden), every control scaled by size.
+  - In game, read live ~4x/sec: DKDPad / DKFaceButtons / DKStick /
+    DKPadButton views get alpha = opacity and transform scale =
+    size around their own centers (never the whole DKPadView, so
+    positions don't move); L3/R3 buttons fade and resize too.
+    Reset restores positions + 35% opacity + 100% size.
+- Not device-verified yet: DuoKit pad view classes/alpha/transform
+  against pad rebuilds and press animations, DKDPad base-layer
+  hiding, slider layout on device.

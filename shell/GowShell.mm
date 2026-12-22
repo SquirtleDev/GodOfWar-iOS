@@ -27,6 +27,19 @@ static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookT
 static uint32_t *buttonsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x08); }
 static uint32_t *rightStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x18); }
 static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
+// Touch control appearance (Touch Layout sliders, read live in game).
+// Default opacity 35%: controls are pretty transparent out of the box
+// so the game shows through; size 100% = DuoKit/editor base sizes.
+static double gowControlOpacity() {
+    double v = [defs() objectForKey:@"GOW.controlOpacity"]
+        ? [defs() doubleForKey:@"GOW.controlOpacity"] : 0.35;
+    return MAX(0.15, MIN(1.0, v));
+}
+static double gowControlSize() {
+    double v = [defs() objectForKey:@"GOW.controlSize"]
+        ? [defs() doubleForKey:@"GOW.controlSize"] : 1.0;
+    return MAX(0.70, MIN(1.30, v));
+}
 
 static UIFont *serifFont(CGFloat size) {
     static dispatch_once_t once;
@@ -64,6 +77,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 @property(nonatomic, strong) NSMutableArray<UIView *> *touchControls;
 @property(nonatomic, strong) UISwitch *touchShowSwitch;
 @property(nonatomic, strong) UILabel *touchShowLabel;
+@property(nonatomic, strong) UISlider *opacitySlider;
+@property(nonatomic, strong) UISlider *sizeSlider;
+@property(nonatomic, strong) UILabel *opacityLabel;
+@property(nonatomic, strong) UILabel *sizeLabel;
 @property(nonatomic) BOOL touchEditorOpen; // landscape-only while YES
 @end
 
@@ -490,7 +507,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     }
     if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] == 30 ? @"30 FPS" : @"60 FPS";
     if ([key isEqualToString:@"fps"]) return [defs() boolForKey:@"GOW.fpsCounter"] ? @"On" : @"Off";
-    if ([key isEqualToString:@"touch"]) return [defs() boolForKey:@"GOW.touchHidden"] ? @"Hidden" : @"Overlay  •  70%";
+    if ([key isEqualToString:@"touch"]) return [defs() boolForKey:@"GOW.touchHidden"] ? @"Hidden"
+        : [NSString stringWithFormat:@"Overlay  •  %.0f%%", gowControlOpacity() * 100];
     if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"] ? @"Swipe" : @"Off";
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256 ? @"High" : @"Balanced";
     if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
@@ -533,6 +551,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"GOW.fpsCounter"]) [defs() setBool:YES forKey:@"GOW.fpsCounter"];
     if (![defs() objectForKey:@"GOW.aspectMode"]) [defs() setObject:@"native" forKey:@"GOW.aspectMode"];
     if (![defs() objectForKey:@"GOW.fingerLook"]) [defs() setBool:YES forKey:@"GOW.fingerLook"];
+    if (![defs() objectForKey:@"GOW.controlOpacity"]) [defs() setDouble:0.35 forKey:@"GOW.controlOpacity"];
+    if (![defs() objectForKey:@"GOW.controlSize"]) [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
     [self writeAspectFile];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
@@ -575,7 +595,20 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     self.touchShowSwitch.on = !hidden;
     self.touchShowLabel.text = hidden ? @"Controls hidden in game" : @"Show controls in game";
-    self.touchContainer.alpha = hidden ? 0.30 : 1.0;
+    // Editor preview matches the game: same opacity (dimmed further
+    // while hidden) and same size scale on every control.
+    double opacity = gowControlOpacity(), scale = gowControlSize();
+    self.touchContainer.alpha = hidden ? opacity * 0.45 : opacity;
+    for (UIView *c in self.touchControls)
+        c.transform = CGAffineTransformMakeScale(scale, scale);
+    if (self.opacitySlider) {
+        self.opacitySlider.value = (float)opacity;
+        self.opacityLabel.text = [NSString stringWithFormat:@"Opacity  %.0f%%", opacity * 100];
+    }
+    if (self.sizeSlider) {
+        self.sizeSlider.value = (float)scale;
+        self.sizeLabel.text = [NSString stringWithFormat:@"Size  %.0f%%", scale * 100];
+    }
     // Finger look replaces the right joystick: with it on, the right
     // stick is removed from the editor (and hidden in game, see
     // GowTouchExtras). R3 stays for rage. Turning finger look off
@@ -591,8 +624,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (UIView *)touchControl:(NSString *)name title:(NSString *)title size:(CGSize)size shape:(NSString *)shape {
     UIView *c = [UIView new];
     c.accessibilityIdentifier = name;
-    c.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
-    c.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55].CGColor;
+    c.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.60];
+    c.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80].CGColor;
     c.layer.borderWidth = 1;
     c.layer.cornerRadius = MIN(size.width, size.height) / 2;
     c.frame = CGRectMake(0, 0, size.width, size.height);
@@ -620,17 +653,11 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             [path moveToPoint:CGPointMake(cx + r * 0.8, cy - r * 0.8)];
             [path addLineToPoint:CGPointMake(cx - r * 0.8, cy + r * 0.8)];
         } else if ([shape isEqualToString:@"dpad"]) {
-            // Circled DualShock 2 D-pad: dark circular base, four
-            // separate grey directional pieces with gaps between them,
-            // angled inner corners and the center dip. No white plus.
+            // DualShock 2 D-pad pieces only: four separate grey
+            // directional buttons with gaps, angled inner corners and
+            // the center dip. No circle behind them, no white plus.
             c.backgroundColor = [UIColor clearColor];
             c.layer.borderWidth = 0;
-            CAShapeLayer *base = [CAShapeLayer layer];
-            base.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(c.bounds, 1, 1)].CGPath;
-            base.fillColor = [[UIColor blackColor] colorWithAlphaComponent:0.55].CGColor;
-            base.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
-            base.lineWidth = 1;
-            [c.layer addSublayer:base];
             CGFloat a = w * 0.145, b = w * 0.40, g = w * 0.045;
             // One piece (up), rotated into the other three directions.
             CGPoint piece[6] = {{-a, -b}, {a, -b}, {a, -g - a * 0.55},
@@ -651,8 +678,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
                 [pp closePath];
                 CAShapeLayer *pl = [CAShapeLayer layer];
                 pl.path = pp.CGPath;
-                pl.fillColor = [UIColor colorWithRed:0.23 green:0.23 blue:0.25 alpha:0.95].CGColor;
-                pl.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.5].CGColor;
+                pl.fillColor = [UIColor colorWithRed:0.32 green:0.32 blue:0.35 alpha:1].CGColor;
+                pl.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75].CGColor;
                 pl.lineWidth = 1;
                 pl.lineJoin = kCALineJoinRound;
                 [c.layer addSublayer:pl];
@@ -687,10 +714,12 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     return @{
         @"L2": @[@0.07, @0.10], @"L1": @[@0.17, @0.10],
         @"R1": @[@0.83, @0.10], @"R2": @[@0.93, @0.10],
-        @"dpad": @[@0.13, @0.42], @"lstick": @[@0.27, @0.80], @"L3": @[@0.185, @0.80], @"R3": @[@0.83, @0.88],
+        @"dpad": @[@0.13, @0.42], @"lstick": @[@0.27, @0.80], @"L3": @[@0.185, @0.80], @"R3": @[@0.795, @0.90],
         @"rstick": @[@0.73, @0.80],
-        @"triangle": @[@0.88, @0.32], @"square": @[@0.79, @0.50],
-        @"circle": @[@0.97, @0.50], @"cross": @[@0.88, @0.68],
+        // Face buttons in a tight DualShock diamond (~56pt center
+        // offset at iPhone 14 editor size), not spread to the edges.
+        @"triangle": @[@0.885, @0.255], @"square": @[@0.819, @0.50],
+        @"circle": @[@0.951, @0.50], @"cross": @[@0.885, @0.745],
         @"select": @[@0.44, @0.92], @"start": @[@0.56, @0.92],
     };
 }
@@ -760,24 +789,51 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     done.backgroundColor = redAccent();
     done.layer.cornerRadius = 8;
     [done addTarget:self action:@selector(closeTouchEditor) forControlEvents:UIControlEventTouchUpInside];
-    for (UIView *x in @[self.touchShowLabel, self.touchShowSwitch, reset, done]) {
+    // Opacity + Size settings live here, next to the controls they
+    // change, with live preview. Defaults: 35% opacity (pretty
+    // transparent), 100% size. Both apply in game too.
+    self.opacityLabel = label(@"Opacity  35%", [UIFont systemFontOfSize:13], [UIColor whiteColor]);
+    self.sizeLabel = label(@"Size  100%", [UIFont systemFontOfSize:13], [UIColor whiteColor]);
+    self.opacitySlider = [UISlider new];
+    self.opacitySlider.minimumValue = 0.15; self.opacitySlider.maximumValue = 1.0;
+    self.opacitySlider.minimumTrackTintColor = redAccent();
+    [self.opacitySlider addTarget:self action:@selector(opacityChanged:)
+                 forControlEvents:UIControlEventValueChanged];
+    self.sizeSlider = [UISlider new];
+    self.sizeSlider.minimumValue = 0.70; self.sizeSlider.maximumValue = 1.30;
+    self.sizeSlider.minimumTrackTintColor = redAccent();
+    [self.sizeSlider addTarget:self action:@selector(sizeChanged:)
+              forControlEvents:UIControlEventValueChanged];
+    for (UIView *x in @[self.touchShowLabel, self.touchShowSwitch, reset, done,
+                        self.opacityLabel, self.opacitySlider, self.sizeLabel, self.sizeSlider]) {
         x.translatesAutoresizingMaskIntoConstraints = NO;
         [self.touchBottomBar addSubview:x];
     }
     [NSLayoutConstraint activateConstraints:@[
         [self.touchShowLabel.leadingAnchor constraintEqualToAnchor:self.touchBottomBar.leadingAnchor constant:18],
-        [self.touchShowLabel.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [self.touchShowLabel.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor constant:-15],
         [self.touchShowSwitch.leadingAnchor constraintEqualToAnchor:self.touchShowLabel.trailingAnchor constant:12],
-        [self.touchShowSwitch.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [self.touchShowSwitch.centerYAnchor constraintEqualToAnchor:self.touchShowLabel.centerYAnchor],
         [done.trailingAnchor constraintEqualToAnchor:self.touchBottomBar.trailingAnchor constant:-14],
-        [done.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [done.centerYAnchor constraintEqualToAnchor:self.touchShowLabel.centerYAnchor],
         [done.widthAnchor constraintEqualToConstant:92],
         [done.heightAnchor constraintEqualToConstant:38],
         [reset.trailingAnchor constraintEqualToAnchor:done.leadingAnchor constant:-10],
-        [reset.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [reset.centerYAnchor constraintEqualToAnchor:self.touchShowLabel.centerYAnchor],
         [reset.widthAnchor constraintEqualToConstant:76],
         [reset.heightAnchor constraintEqualToConstant:38],
-        [self.touchShowSwitch.trailingAnchor constraintLessThanOrEqualToAnchor:reset.leadingAnchor constant:-12]]];
+        [self.opacityLabel.leadingAnchor constraintEqualToAnchor:self.touchBottomBar.leadingAnchor constant:18],
+        [self.opacityLabel.widthAnchor constraintEqualToConstant:104],
+        [self.opacityLabel.centerYAnchor constraintEqualToAnchor:self.opacitySlider.centerYAnchor],
+        [self.opacitySlider.leadingAnchor constraintEqualToAnchor:self.opacityLabel.trailingAnchor constant:8],
+        [self.opacitySlider.bottomAnchor constraintEqualToAnchor:self.touchBottomBar.bottomAnchor constant:-7],
+        [self.sizeLabel.leadingAnchor constraintEqualToAnchor:self.opacitySlider.trailingAnchor constant:26],
+        [self.sizeLabel.widthAnchor constraintEqualToConstant:82],
+        [self.sizeLabel.centerYAnchor constraintEqualToAnchor:self.sizeSlider.centerYAnchor],
+        [self.sizeSlider.leadingAnchor constraintEqualToAnchor:self.sizeLabel.trailingAnchor constant:8],
+        [self.sizeSlider.trailingAnchor constraintEqualToAnchor:self.touchBottomBar.trailingAnchor constant:-18],
+        [self.sizeSlider.bottomAnchor constraintEqualToAnchor:self.touchBottomBar.bottomAnchor constant:-7],
+        [self.opacitySlider.widthAnchor constraintEqualToAnchor:self.sizeSlider.widthAnchor]]];
     [self syncTouchEditor];
 }
 - (void)layoutTouchEditor {
@@ -786,7 +842,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     self.touchEditor.frame = b;
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat margin = 14;
-    CGFloat topH = 58, bottomH = 56;
+    CGFloat topH = 58, bottomH = 86; // two rows: show/reset/done + opacity/size sliders
     self.touchTopBar.frame = CGRectMake(margin, safe.top + 10, CGRectGetWidth(b) - margin * 2, topH);
     self.touchBottomBar.frame = CGRectMake(margin, CGRectGetHeight(b) - safe.bottom - 10 - bottomH,
                                            CGRectGetWidth(b) - margin * 2, bottomH);
@@ -826,9 +882,23 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     }
 }
 - (void)touchShowChanged:(UISwitch *)sw { [self setTouchHidden:!sw.on]; }
+- (void)opacityChanged:(UISlider *)sl {
+    [defs() setDouble:sl.value forKey:@"GOW.controlOpacity"];
+    [defs() synchronize];
+    [self syncTouchEditor];
+    for (UIView *x in self.view.subviews) [self refreshValues:x];
+}
+- (void)sizeChanged:(UISlider *)sl {
+    [defs() setDouble:sl.value forKey:@"GOW.controlSize"];
+    [defs() synchronize];
+    [self syncTouchEditor];
+    [self layoutTouchEditor]; // re-clamp scaled controls inside the area
+}
 - (void)resetTouchLayout {
     for (NSString *name in [self touchDefaults])
         [defs() removeObjectForKey:[@"GOW.touchLayout." stringByAppendingString:name]];
+    [defs() setDouble:0.35 forKey:@"GOW.controlOpacity"];
+    [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
     [defs() synchronize];
     [self layoutTouchEditor];
 }
@@ -926,6 +996,7 @@ static void installHUD(void) {
 @property(nonatomic) CGSize lastSize;
 @property(nonatomic, weak) UIView *hiddenRightStick; // DuoKit DKStick we hid
 @property(nonatomic) NSInteger tickCount;
+@property(nonatomic) double appliedScale; // L3/R3 size last applied
 @end
 @implementation GowTouchExtras
 - (UIButton *)padButton:(NSString *)title bit:(uint32_t)bit {
@@ -971,28 +1042,43 @@ static void installHUD(void) {
 }
 - (void)layoutButtons {
     CGSize size = self.window.bounds.size;
-    if (CGSizeEqualToSize(size, self.lastSize) && size.width > 0) return;
-    self.lastSize = size;
-    self.l3.center = [self editorCenter:@"L3" fallback:CGPointMake(0.185, 0.80) size:size];
-    self.r3.center = [self editorCenter:@"R3" fallback:CGPointMake(0.83, 0.88) size:size];
-}
-- (void)enforceRightStickRemoved {
-    // Finger look on = no right joystick in game. DuoKit's pad is a
-    // closed framework, but its sticks are DKStick views in the game
-    // window: hide the rightmost one (left stick stays for movement)
-    // and re-assert, since DuoKit may unhide/rebuild its pad.
-    // Finger look off = give back exactly the stick we hid.
-    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
-    if (!fingerLook) {
-        if (self.hiddenRightStick) {
-            self.hiddenRightStick.hidden = NO;
-            self.hiddenRightStick.userInteractionEnabled = YES;
-            self.hiddenRightStick = nil;
+    if (size.width <= 0) return;
+    double scale = gowControlSize();
+    if (!CGSizeEqualToSize(size, self.lastSize) || scale != self.appliedScale) {
+        self.lastSize = size;
+        self.appliedScale = scale;
+        for (UIButton *b in @[self.l3, self.r3]) {
+            b.bounds = CGRectMake(0, 0, 52 * scale, 36 * scale);
+            b.layer.cornerRadius = 18 * scale;
+            b.titleLabel.font = [UIFont systemFontOfSize:13 * scale weight:UIFontWeightSemibold];
         }
-        return;
     }
+    self.l3.center = [self editorCenter:@"L3" fallback:CGPointMake(0.185, 0.80) size:size];
+    self.r3.center = [self editorCenter:@"R3" fallback:CGPointMake(0.795, 0.90) size:size];
+}
+- (void)enforcePadStyle {
+    // Opacity + size settings in game, plus finger-look right-stick
+    // removal. DuoKit's pad is a closed framework, but its controls
+    // are DKDPad / DKFaceButtons / DKStick / DKPadButton views in the
+    // game window: fade and scale each control around its own center
+    // (never the whole DKPadView, which would move every position),
+    // and re-assert ~4x/sec since DuoKit may rebuild its pad.
+    // The face-button cluster gets an extra 0.85 scale so triangle /
+    // square / circle / cross sit closer together like a DualShock,
+    // instead of spread out. Finger look on hides the rightmost
+    // DKStick (left stick stays); off gives back exactly that stick.
+    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
+    if (!fingerLook && self.hiddenRightStick) {
+        self.hiddenRightStick.hidden = NO;
+        self.hiddenRightStick.userInteractionEnabled = YES;
+        self.hiddenRightStick = nil;
+    }
+    double opacity = gowControlOpacity(), scale = gowControlSize();
+    Class dpadClass = objc_getClass("DKDPad");
+    Class faceClass = objc_getClass("DKFaceButtons");
     Class stickClass = objc_getClass("DKStick");
-    if (!stickClass) return;
+    Class buttonClass = objc_getClass("DKPadButton");
+    if (!dpadClass && !faceClass && !stickClass && !buttonClass) return;
     UIView *rightmost = nil;
     CGFloat bestX = -1;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
@@ -1002,10 +1088,32 @@ static void installHUD(void) {
             NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
             while (stack.count) {
                 UIView *x = stack.lastObject; [stack removeLastObject];
-                if ([x isKindOfClass:stickClass]) {
-                    CGPoint center = [x.superview convertPoint:x.center toView:w];
-                    if (center.x > CGRectGetWidth(w.bounds) / 2 && center.x > bestX) {
-                        bestX = center.x; rightmost = x;
+                BOOL isDPad = dpadClass && [x isKindOfClass:dpadClass];
+                BOOL isFace = faceClass && [x isKindOfClass:faceClass];
+                BOOL isStick = stickClass && [x isKindOfClass:stickClass];
+                BOOL isButton = buttonClass && [x isKindOfClass:buttonClass];
+                if (isDPad || isFace || isStick || isButton) {
+                    x.alpha = opacity;
+                    double k = isFace ? scale * 0.85 : scale;
+                    x.transform = CGAffineTransformMakeScale(k, k);
+                    if (isDPad) {
+                        // No circle behind the D-pad buttons: clear the
+                        // backing and hide any full-size circular base
+                        // layer, keeping the four directional pieces.
+                        x.backgroundColor = [UIColor clearColor];
+                        for (CALayer *sub in x.layer.sublayers) {
+                            if (![sub isKindOfClass:[CAShapeLayer class]]) continue;
+                            CGRect pb = CGPathGetBoundingBox(((CAShapeLayer *)sub).path);
+                            if (pb.size.width >= x.bounds.size.width * 0.9 &&
+                                pb.size.height >= x.bounds.size.height * 0.9)
+                                sub.hidden = YES;
+                        }
+                    }
+                    if (isStick && fingerLook) {
+                        CGPoint center = [x.superview convertPoint:x.center toView:w];
+                        if (center.x > CGRectGetWidth(w.bounds) / 2 && center.x > bestX) {
+                            bestX = center.x; rightmost = x;
+                        }
                     }
                 }
                 [stack addObjectsFromArray:x.subviews];
@@ -1022,8 +1130,10 @@ static void installHUD(void) {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     self.l3.hidden = hidden;
     self.r3.hidden = hidden;
+    self.l3.alpha = gowControlOpacity();
+    self.r3.alpha = gowControlOpacity();
     // Hierarchy walk is cheap but not free: re-assert ~4x/sec.
-    if ((self.tickCount++ % 15) == 0) [self enforceRightStickRemoved];
+    if ((self.tickCount++ % 15) == 0) [self enforcePadStyle];
     [self layoutButtons];
     if (self.heldBits) [self writeHeld];
     if (self.lookActive) {
