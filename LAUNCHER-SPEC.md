@@ -42,3 +42,19 @@ Widescreen=true (--widescreen), PCSX2 present AspectRatioType::Stretch,
 classic GPU blit full surface, keys.ini widescreen pinned on, Fullscreen
 switch locked On/Native. All applied by scripts/apply_shell.py at CI
 time; no workflow re-upload needed, just rerun the workflow.
+
+Exact-mock pass 2026-12-21 (user: preview did not look the same):
+compared fixed preview vs user mock (1170x541) side by side. Diffs were
+panels too tall/narrow/opaque with huge radius (safe-area layout),
+settings values right-aligned, switches oversized/clipped, detail text
+right-aligned, preview rendered in a wider stand-in font. Shell now uses
+exact mock fractions of the full frame (left x38 y38 w465 h465, right
+x545 w588 of 1170x541), panel black 0.74 alpha radius 14 hairline border,
+inner margin 22, icon 65, serif 26/25/24/17 (title/CONTINUE/SETTINGS/
+secondary), sans 13/14/12, buttons 45/38 high radius 10 gap 9, secondary
+details left-aligned column at +151, settings values left-aligned column
+at panel+231, switches scaled 0.94x0.76 (mock 48x23pt), dividers 0.25.
+Preview re-rendered at mock size with the real embedded Noto Serif
+SemiBold: your_files/gow-launcher-mock-vs-new.png. Backdrop crop differs
+slightly (stage Cover.jpg aspect-fill vs mock crop). Not device-verified
+until next CI run + install.

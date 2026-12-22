@@ -73,25 +73,37 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     // spill over the other panel (the overlap in the device screenshot).
     UIView *left = [self panel]; UIView *right = [self panel];
     [v addSubview:left]; [v addSubview:right];
-    UILayoutGuide *safe = v.safeAreaLayoutGuide;
+    // Exact mock fractions of the full frame (mock 1170x541, same ratio
+    // as the phone): left x38 y38 w465 h465, right x545 w588, gap 42.
+    // Safe-area insets made the panels narrower/taller than the mock.
+    UIView *spacerL = [UIView new]; UIView *spacerR = [UIView new]; UIView *spacerT = [UIView new];
+    for (UIView *sp in @[spacerL, spacerR, spacerT]) {
+        sp.translatesAutoresizingMaskIntoConstraints = NO; sp.hidden = YES; [v addSubview:sp];
+    }
     [NSLayoutConstraint activateConstraints:@[
-        [left.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [left.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
-        [left.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-        [left.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.42],
-        [right.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:16],
-        [right.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [spacerL.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [spacerL.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.0325],
+        [spacerR.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
+        [spacerR.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.4658],
+        [spacerT.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [spacerT.heightAnchor constraintEqualToAnchor:v.heightAnchor multiplier:0.0702],
+        [left.leadingAnchor constraintEqualToAnchor:spacerL.trailingAnchor],
+        [left.topAnchor constraintEqualToAnchor:spacerT.bottomAnchor],
+        [left.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.3974],
+        [left.heightAnchor constraintEqualToAnchor:v.heightAnchor multiplier:0.8595],
+        [right.leadingAnchor constraintEqualToAnchor:spacerR.trailingAnchor],
         [right.topAnchor constraintEqualToAnchor:left.topAnchor],
-        [right.bottomAnchor constraintEqualToAnchor:left.bottomAnchor]]];
+        [right.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.5026],
+        [right.heightAnchor constraintEqualToAnchor:left.heightAnchor]]];
     [self buildLeft:left]; [self buildRight:right];
     [self updateRAM];
     self.ramTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(updateRAM) userInfo:nil repeats:YES];
 }
 - (UIView *)panel {
     UIView *p = [UIView new];
-    p.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
-    p.layer.cornerRadius = 18; p.layer.borderWidth = 1; p.clipsToBounds = YES;
-    p.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+    p.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.74];
+    p.layer.cornerRadius = 14; p.layer.borderWidth = 0.75; p.clipsToBounds = YES;
+    p.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
     p.translatesAutoresizingMaskIntoConstraints = NO; return p;
 }
 - (void)updateRAM {
@@ -103,23 +115,23 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (UIButton *)rowButton:(NSString *)title detail:(NSString *)detail action:(SEL)action primary:(BOOL)primary {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.backgroundColor = primary ? redAccent() : [[UIColor whiteColor] colorWithAlphaComponent:0.10];
-    b.layer.cornerRadius = 12; b.clipsToBounds = YES;
+    b.layer.cornerRadius = 10; b.clipsToBounds = YES;
     b.translatesAutoresizingMaskIntoConstraints = NO;
     b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = serifFont(primary ? 25 : 18);
+    b.titleLabel.font = serifFont(primary ? 25 : 17);
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.7;
     b.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     // Primary gets a drawn play triangle (no emoji/symbol glyphs anywhere).
-    b.titleEdgeInsets = UIEdgeInsetsMake(0, primary ? 44 : 16, 0, primary ? 70 : 125); // reserve detail space
+    b.titleEdgeInsets = UIEdgeInsetsMake(0, primary ? 52 : 18, 0, primary ? 70 : 145); // reserve detail space
     if (primary) {
         CAShapeLayer *tri = [CAShapeLayer layer];
         UIBezierPath *path = [UIBezierPath bezierPath];
-        [path moveToPoint:CGPointMake(18, 13)];
-        [path addLineToPoint:CGPointMake(18, 33)];
-        [path addLineToPoint:CGPointMake(34, 23)];
+        [path moveToPoint:CGPointMake(24, 12)];
+        [path addLineToPoint:CGPointMake(24, 33)];
+        [path addLineToPoint:CGPointMake(42, 22.5)];
         [path closePath];
         tri.path = path.CGPath;
         tri.fillColor = [UIColor whiteColor].CGColor;
@@ -129,25 +141,32 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     d.adjustsFontSizeToFitWidth = YES; d.minimumScaleFactor = 0.7;
     d.lineBreakMode = NSLineBreakByTruncatingTail;
     [b addSubview:d];
-    [NSLayoutConstraint activateConstraints:@[
-        [d.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-14],
-        [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
-        [d.leadingAnchor constraintGreaterThanOrEqualToAnchor:b.leadingAnchor constant:(primary ? 205 : 152)]]];
+    if (primary) {
+        [NSLayoutConstraint activateConstraints:@[
+            [d.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-18],
+            [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor]]];
+    } else {
+        // Mock: details form a left-aligned column (x278 vs button x68).
+        [NSLayoutConstraint activateConstraints:@[
+            [d.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:151],
+            [d.trailingAnchor constraintLessThanOrEqualToAnchor:b.trailingAnchor constant:-10],
+            [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor]]];
+    }
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 - (void)buildLeft:(UIView *)p {
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60@3x.png"]];
-    icon.layer.cornerRadius = 13; icon.clipsToBounds = YES;
+    icon.layer.cornerRadius = 10; icon.clipsToBounds = YES;
     icon.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:icon];
-    UILabel *title = label(@"GOD OF WAR", serifFont(27), [UIColor whiteColor]);
+    UILabel *title = label(@"GOD OF WAR", serifFont(26), [UIColor whiteColor]);
     UILabel *sub = label(@"PS2  •  USA  •  Native recomp", [UIFont systemFontOfSize:13],
                          [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
     self.ramLabel = label(@"3.8/6.0 GB Free", [UIFont systemFontOfSize:13],
                           [[UIColor whiteColor] colorWithAlphaComponent:0.9]);
     UIView *dot = [UIView new]; // drawn green dot, vertically centered with the RAM text
     dot.backgroundColor = [UIColor systemGreenColor];
-    dot.layer.cornerRadius = 4; dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.layer.cornerRadius = 3.5; dot.translatesAutoresizingMaskIntoConstraints = NO;
     for (UILabel *l in @[title, sub, self.ramLabel]) {
         l.adjustsFontSizeToFitWidth = YES; l.minimumScaleFactor = 0.65;
         l.lineBreakMode = NSLineBreakByTruncatingTail; [p addSubview:l];
@@ -169,45 +188,45 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     self.statusLabel.adjustsFontSizeToFitWidth = YES; self.statusLabel.minimumScaleFactor = 0.7;
     self.statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [p addSubview:ver]; [p addSubview:ctrl]; [p addSubview:self.statusLabel];
-    CGFloat m = 18;
+    CGFloat m = 22;
     [NSLayoutConstraint activateConstraints:@[
         [icon.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [icon.topAnchor constraintEqualToAnchor:p.topAnchor constant:m],
-        [icon.widthAnchor constraintEqualToConstant:64], [icon.heightAnchor constraintEqualToConstant:64],
-        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12],
+        [icon.widthAnchor constraintEqualToConstant:65], [icon.heightAnchor constraintEqualToConstant:65],
+        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:14],
         [title.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
-        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:m + 2],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:m + 4],
         [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
         [sub.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
         [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2],
         [dot.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [dot.widthAnchor constraintEqualToConstant:8], [dot.heightAnchor constraintEqualToConstant:8],
+        [dot.widthAnchor constraintEqualToConstant:7], [dot.heightAnchor constraintEqualToConstant:7],
         [dot.centerYAnchor constraintEqualToAnchor:self.ramLabel.centerYAnchor],
         [self.ramLabel.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:6],
         [self.ramLabel.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
         [self.ramLabel.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:2],
         [cont.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [cont.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
-        [cont.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:14],
-        [cont.heightAnchor constraintEqualToConstant:46],
+        [cont.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:16],
+        [cont.heightAnchor constraintEqualToConstant:45],
         [disc.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [disc.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [disc.topAnchor constraintEqualToAnchor:cont.bottomAnchor constant:10],
-        [disc.heightAnchor constraintEqualToConstant:37],
+        [disc.topAnchor constraintEqualToAnchor:cont.bottomAnchor constant:9],
+        [disc.heightAnchor constraintEqualToConstant:38],
         [saves.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [saves.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [saves.topAnchor constraintEqualToAnchor:disc.bottomAnchor constant:10],
-        [saves.heightAnchor constraintEqualToConstant:37],
+        [saves.topAnchor constraintEqualToAnchor:disc.bottomAnchor constant:9],
+        [saves.heightAnchor constraintEqualToConstant:38],
         [touch.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [touch.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [touch.topAnchor constraintEqualToAnchor:saves.bottomAnchor constant:10],
-        [touch.heightAnchor constraintEqualToConstant:37],
+        [touch.topAnchor constraintEqualToAnchor:saves.bottomAnchor constant:9],
+        [touch.heightAnchor constraintEqualToConstant:38],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [self.statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
         [self.statusLabel.topAnchor constraintEqualToAnchor:touch.bottomAnchor constant:6],
         [ver.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [ver.topAnchor constraintGreaterThanOrEqualToAnchor:self.statusLabel.bottomAnchor constant:4],
-        [ver.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-10],
+        [ver.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-7],
         [ctrl.leadingAnchor constraintGreaterThanOrEqualToAnchor:ver.trailingAnchor constant:12],
         [ctrl.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
         [ctrl.centerYAnchor constraintEqualToAnchor:ver.centerYAnchor]]];
@@ -251,16 +270,16 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 // Compact 33pt row pitch so all 8 rows + note fit a landscape phone panel
 // with no overlap; name/value are bounded and shrink instead of colliding.
 - (void)buildRight:(UIView *)p {
-    UILabel *title = label(@"SETTINGS", serifFont(26), [UIColor whiteColor]);
-    UILabel *tuned = label(@"iPhone 14 tuned", [UIFont systemFontOfSize:13],
+    UILabel *title = label(@"SETTINGS", serifFont(24), [UIColor whiteColor]);
+    UILabel *tuned = label(@"iPhone 14 tuned", [UIFont systemFontOfSize:14],
                            [UIColor colorWithRed:1 green:0.55 blue:0.5 alpha:1]);
     tuned.adjustsFontSizeToFitWidth = YES; tuned.minimumScaleFactor = 0.7;
     [p addSubview:title]; [p addSubview:tuned];
     [NSLayoutConstraint activateConstraints:@[
-        [title.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
-        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:16],
+        [title.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:22],
         [tuned.leadingAnchor constraintGreaterThanOrEqualToAnchor:title.trailingAnchor constant:12],
-        [tuned.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
+        [tuned.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
         [tuned.centerYAnchor constraintEqualToAnchor:title.centerYAnchor]]];
     NSArray *rows = @[
         @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
@@ -269,8 +288,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @[@"Frame generation", @"framegen"], @[@"Fullscreen", @"fullscreen"]];
     UIView *prev = title;
     for (NSArray *row in rows) {
-        UILabel *name = label(row[0], [UIFont systemFontOfSize:16], [UIColor whiteColor]);
-        UILabel *value = label([self valueText:row[1]], [UIFont systemFontOfSize:15],
+        UILabel *name = label(row[0], [UIFont systemFontOfSize:14], [UIColor whiteColor]);
+        UILabel *value = label([self valueText:row[1]], [UIFont systemFontOfSize:14],
                                [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
         for (UILabel *l in @[name, value]) {
             l.adjustsFontSizeToFitWidth = YES; l.minimumScaleFactor = 0.7;
@@ -280,21 +299,22 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         UISwitch *sw = [UISwitch new];
         sw.onTintColor = redAccent(); sw.accessibilityIdentifier = row[1];
         sw.on = [self switchOn:row[1]];
-        sw.transform = CGAffineTransformMakeScale(0.85, 0.85); // mock-sized switch
+        sw.transform = CGAffineTransformMakeScale(0.94, 0.76); // mock switch 66x32px = 48x23pt
         [sw addTarget:self action:@selector(settingChanged:) forControlEvents:UIControlEventValueChanged];
         UIView *line = [UIView new];
-        line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+        line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25];
         for (UIView *x in @[name, value, sw, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
         [NSLayoutConstraint activateConstraints:@[
-            [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
-            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 8 : 6)],
-            [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
+            [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 10 : 6)],
+            [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
             [sw.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
-            [value.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-12],
+            [value.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:231],
+            [value.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
             [value.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
             [name.trailingAnchor constraintLessThanOrEqualToAnchor:value.leadingAnchor constant:-10],
-            [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
-            [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
+            [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+            [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
             [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:5],
             [line.heightAnchor constraintEqualToConstant:1]]];
         prev = line;
@@ -304,10 +324,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     note.adjustsFontSizeToFitWidth = YES; note.minimumScaleFactor = 0.7;
     [p addSubview:note];
     [NSLayoutConstraint activateConstraints:@[
-        [note.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
-        [note.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-20],
+        [note.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+        [note.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-22],
         [note.topAnchor constraintGreaterThanOrEqualToAnchor:prev.bottomAnchor constant:6],
-        [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-10]]];
+        [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-9]]];
 }
 - (BOOL)switchOn:(NSString *)key {
     if ([key isEqualToString:@"resolution"]) return [defs() integerForKey:@"DK5.resolution"] != 1;
