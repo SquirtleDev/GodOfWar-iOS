@@ -244,7 +244,7 @@ fail() {
     printf '\n!! %s\n' "$*"
     printf '::error::%s\n' "$*"
     sleep 2 # let the tee'd log flush
-    tail -n 40 "$LOG" 2>/dev/null | cut -c1-400 | sed 's/%/%25/g' | while IFS= read -r line; do
+    { grep -h -m 6 'error:' "$OUT/gowshell-preflight.log" 2>/dev/null; tail -n 40 "$LOG" 2>/dev/null; } | cut -c1-400 | sed 's/%/%25/g' | while IFS= read -r line; do
         printf '::error::%s\n' "$line"
     done
     printf '@@ log %s\n' "$LOG"

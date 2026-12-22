@@ -1235,9 +1235,13 @@ static void installHUD(void) {
                 }
                 [pp closePath];
                 BOOL on = (bits & dirBits[dir]) != 0;
-                [(on ? [[UIColor whiteColor] colorWithAlphaComponent:fillA + 0.3]
-                     : [[UIColor colorWithRed:0.32 green:0.32 blue:0.35
-                                         alpha:fillA + 0.25]]) setFill];
+                // (No ternary message receiver: the colons in the
+                // message sends break the ?: parse in ObjC++.)
+                UIColor *pieceFill = on
+                    ? [[UIColor whiteColor] colorWithAlphaComponent:fillA + 0.3]
+                    : [UIColor colorWithRed:0.32 green:0.32 blue:0.35
+                                      alpha:fillA + 0.25];
+                [pieceFill setFill];
                 [pp fill];
                 [line setStroke]; pp.lineWidth = 1; [pp stroke];
             }
