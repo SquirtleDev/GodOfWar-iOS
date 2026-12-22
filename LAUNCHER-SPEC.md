@@ -239,3 +239,22 @@ look; Reset does the same. Own-overlay NFSDUO04 input unchanged
 (buttons 0x08, sticks 0x0C/0x18, DuoKit pad pinned hidden).
 Preview: your_files/gow-ui6-crosspad-no-rstick.png. Not CI/device
 verified until rerun + install.
+
+## Controls appear at CONTINUE (2026-12-22)
+
+User: controls still did not appear; make them appear once pressing
+CONTINUE. The own overlay previously installed 0.5s after DuoKit
+handover into its own level-500 window, which never showed on
+device. Now: pressing CONTINUE forces `GOW.touchHidden` shown and
+installs the overlay synchronously (before rotation/handover and
+again before/after DuoKit startMenu and auto-Play). The overlay is
+a pass-through subview of the real game window (same path as the
+FPS HUD; hit testing returns the overlay only on controls / the
+finger-look zone), starting in the shell window and moved by a
+per-frame watchdog into the key/visible game window whenever
+DuoKit swaps windows, re-shown/re-framed/redrawn there. The
+level-500 extras window remains only as a no-window fallback.
+`Documents/GOW.log` (fresh every boot) records CONTINUE, install,
+and which window the overlay landed in, for device diagnosis.
+Screenshot cross-pad style, no right stick, L3/R3, and NFSDUO04
+input unchanged. Not CI/device verified until rerun + install.

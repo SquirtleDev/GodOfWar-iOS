@@ -30,6 +30,29 @@ static uint32_t *buttonsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTa
 static uint32_t *leftStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x0C); }
 static uint32_t *rightStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x18); }
 static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
+static UIWindow *g_shellWindow = nil;
+static BOOL g_shellShown = NO;
+// Session log (Documents/GOW.log, fresh every boot) so a device
+// report can show whether the overlay installed and which window
+// it ended up in.
+static NSString *gowLogPath(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [docs stringByAppendingPathComponent:@"GOW.log"];
+}
+static void gowLog(NSString *msg) {
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n",
+        [NSDate date], msg];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:gowLogPath()];
+    if (!fh) {
+        [line writeToFile:gowLogPath() atomically:YES
+                 encoding:NSUTF8StringEncoding error:nil];
+        return;
+    }
+    [fh seekToEndOfFile];
+    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    [fh closeFile];
+}
 // Touch control appearance (Touch Layout sliders, read live in game).
 // Screenshot style (2026-12-21): cross D-pad with white arrows, ring
 // sticks, shape circles, L/R pills, Opacity/Size in the top bar.
@@ -1057,8 +1080,9 @@ static void installHUD(void) {
 // no DuoKit controls and no L3/R3 extras either, even after pinning
 // DK5.touchMode=1 Always On and unhiding DKTouchView every 0.25s), so
 // the shell no longer relies on it. This overlay draws and handles
-// every control itself in a pass-through window far above the game
-// window (level 500, below alerts), in the screenshot style: L/R
+// every control itself as a pass-through subview of the game
+// window (installed synchronously at CONTINUE; the separate
+// level-500 window version never showed on device), screenshot style: L/R
 // pills, cross D-pad with white arrows, ring left stick,
 // triangle/square/circle/cross circles, SELECT/START, L3/R3 pills
 // (rage = hold both), and finger-look swipe (no right stick).
@@ -1095,8 +1119,10 @@ static void installHUD(void) {
 @implementation GowExtrasWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     // Pass-through everywhere except on a control / look zone, so the
-    // game and DuoKit menus keep every other touch.
-    if (self.overlay && !self.overlay.hidden &&
+    // game and DuoKit menus keep every other touch. Only while the
+    // overlay actually lives in this fallback window.
+    if (self.overlay && self.overlay.window == self &&
+        !self.overlay.hidden &&
         [self.overlay hitAtPoint:point]) return self.overlay;
     return nil;
 }
@@ -1109,6 +1135,7 @@ static void installHUD(void) {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = [UIColor clearColor];
         self.opaque = NO;
+        self.contentMode = UIViewContentModeRedraw;
         self.multipleTouchEnabled = YES;
         _touches = [NSMutableArray array];
     }
@@ -1172,6 +1199,13 @@ static void installHUD(void) {
 - (BOOL)hitAtPoint:(CGPoint)pt {
     if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
     return [self controlAtPoint:pt] != nil || [self lookZone:pt];
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    // The overlay now lives as a subview of the game window itself
+    // (the separate level-500 window never showed on device), so it
+    // must pass every touch through except on a control / look zone.
+    if (self.hidden || self.alpha < 0.01) return nil;
+    return [self hitAtPoint:point] ? self : nil;
 }
 - (void)recompute {
     uint32_t bits = 0;
@@ -1416,12 +1450,14 @@ static void installHUD(void) {
 @end
 
 @interface GowTouchExtras : NSObject
-@property(nonatomic, strong) GowExtrasWindow *window;
+@property(nonatomic, strong) GowExtrasWindow *window; // fallback only
 @property(nonatomic, strong) GowOverlayView *overlay;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) NSInteger tickCount;
 @property(nonatomic) BOOL leftWasActive;
 @property(nonatomic) BOOL rightWasActive;
+@property(nonatomic) CGSize lastBounds;
+- (void)tick;
 @end
 @implementation GowTouchExtras
 - (void)hideDuoKitPad {
@@ -1471,11 +1507,76 @@ static void installHUD(void) {
         });
     }
 }
+- (UIWindow *)targetWindow {
+    // The window the player actually sees: key window first, then
+    // any visible non-shell window, then the shell window itself
+    // (CONTINUE was just pressed and DuoKit has not built its
+    // window yet; the watchdog moves the overlay over when it does).
+    UIWindow *visible = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w == g_shellWindow || w == self.window || w.hidden) continue;
+            if (w.isKeyWindow) return w;
+            if (w.rootViewController) visible = w;
+        }
+    }
+    if (visible) return visible;
+    if (g_shellWindow && !g_shellWindow.hidden) return g_shellWindow;
+    return nil;
+}
+- (void)ensureOverlayVisible {
+    UIWindow *target = [self targetWindow];
+    if (!target) {
+        // No window at all yet: fall back to the extras window in
+        // the shell scene so the overlay exists somewhere visible.
+        if (!self.window && g_shellWindow.windowScene) {
+            self.window = [[GowExtrasWindow alloc]
+                initWithWindowScene:g_shellWindow.windowScene];
+            self.window.backgroundColor = [UIColor clearColor];
+            self.window.opaque = NO;
+            self.window.windowLevel = 500;
+            self.window.rootViewController = [GowLandscapeVC new];
+            self.window.rootViewController.view.backgroundColor =
+                [UIColor clearColor];
+            self.window.rootViewController.view.opaque = NO;
+            self.window.overlay = self.overlay;
+        }
+        target = self.window;
+        if (!target) return;
+    }
+    if (target.hidden) [target setHidden:NO];
+    if (target != self.window && self.window && !self.window.hidden)
+        [self.window setHidden:YES]; // fallback no longer needed
+    UIView *host = (target == self.window)
+        ? target.rootViewController.view : (UIView *)target;
+    if (self.overlay.superview != host) {
+        [self.overlay removeFromSuperview];
+        self.overlay.frame = host.bounds;
+        self.overlay.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host addSubview:self.overlay];
+        gowLog([NSString stringWithFormat:
+            @"overlay in %@ level %.0f key %d bounds %@",
+            NSStringFromClass([target class]), target.windowLevel,
+            target.isKeyWindow, NSStringFromCGRect(host.bounds)]);
+        [self.overlay setNeedsDisplay];
+    }
+    [host bringSubviewToFront:self.overlay];
+    if (!CGRectEqualToRect(self.overlay.frame, host.bounds))
+        self.overlay.frame = host.bounds;
+    CGSize b = host.bounds.size;
+    if (!CGSizeEqualToSize(b, self.lastBounds)) {
+        self.lastBounds = b;
+        [self.overlay setNeedsDisplay];
+    }
+    self.overlay.alpha = 1;
+    self.overlay.userInteractionEnabled = YES;
+}
 - (void)tick {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
-    if (self.window.hidden) [self.window setHidden:NO];
+    [self ensureOverlayVisible];
     self.overlay.hidden = hidden;
-    self.overlay.frame = self.window.bounds;
     // Re-assert ~4x/sec: DuoKit may rebuild its pad, and opacity /
     // size / layout / finger-look changes apply live.
     if ((self.tickCount++ % 15) == 0) {
@@ -1496,50 +1597,33 @@ static void installHUD(void) {
 @end
 static GowTouchExtras *g_extras = nil;
 static void installTouchExtras(void) {
-    if (g_extras) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (g_extras) return;
-        UIWindowScene *scene = nil;
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
-            if ([s isKindOfClass:[UIWindowScene class]])
-                scene = (UIWindowScene *)s;
-        if (!scene) {
-            static int attempts = 0;
-            if (++attempts <= 60) installTouchExtras();
-            return;
-        }
-        GowTouchExtras *extras = [GowTouchExtras new];
-        extras.window = [[GowExtrasWindow alloc] initWithWindowScene:scene];
-        extras.window.backgroundColor = [UIColor clearColor];
-        extras.window.opaque = NO;
-        // Far above the game/DuoKit windows (the old +2 extras window
-        // never showed on device), below alerts/status bar. Hit
-        // testing passes through except on controls.
-        extras.window.windowLevel = 500;
-        extras.window.rootViewController = [GowLandscapeVC new];
-        extras.window.rootViewController.view.backgroundColor = [UIColor clearColor];
-        extras.window.rootViewController.view.opaque = NO;
-        extras.overlay = [[GowOverlayView alloc]
-            initWithFrame:extras.window.bounds];
-        extras.overlay.autoresizingMask =
-            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [extras.window.rootViewController.view addSubview:extras.overlay];
-        extras.window.overlay = extras.overlay;
-        [extras.window setHidden:NO];
-        extras.link = [CADisplayLink displayLinkWithTarget:extras selector:@selector(tick)];
-        [extras.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-        g_extras = extras;
-        [extras tick];
-    });
+    // Synchronous, at CONTINUE: controls must appear the moment
+    // CONTINUE is pressed, not after DuoKit's menu/auto-Play dance.
+    // The old install waited 0.5s after handover and put the overlay
+    // in its own level-500 window, which never showed on device.
+    // Now the overlay is a subview of the real game window (same
+    // path as the FPS HUD), and the per-frame watchdog re-parents
+    // and re-shows it whenever DuoKit swaps windows.
+    if (g_extras) { [g_extras tick]; return; }
+    GowTouchExtras *extras = [GowTouchExtras new];
+    extras.overlay = [[GowOverlayView alloc]
+        initWithFrame:[UIScreen mainScreen].bounds];
+    extras.overlay.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    extras.overlay.hidden = NO;
+    g_extras = extras;
+    extras.link = [CADisplayLink displayLinkWithTarget:extras
+                                              selector:@selector(tick)];
+    [extras.link addToRunLoop:[NSRunLoop mainRunLoop]
+                      forMode:NSRunLoopCommonModes];
+    gowLog(@"overlay installed at CONTINUE");
+    [extras tick];
 }
 
 // ---- interception ----
 typedef void (*PostFinishLaunch)(id, SEL);
 static PostFinishLaunch g_next = NULL;       // DuoKit's wrapper
 static id g_delegate = nil; static SEL g_cmd = NULL;
-static UIWindow *g_shellWindow = nil;
-static BOOL g_shellShown = NO;
 
 // Orientation rule (user-locked): the launcher/start menu may be
 // portrait or landscape, but gameplay is landscape only. The plist
@@ -1612,9 +1696,15 @@ static void doHandOver(BOOL autoPlay) {
     // below) is the in-game controls.
     [defs() setInteger:2 forKey:@"DK5.touchMode"];
     [defs() synchronize];
-    [g_shellWindow setHidden:YES]; g_shellWindow = nil;
+    // Overlay first, synchronously, before DuoKit builds anything:
+    // it starts in the shell window and the watchdog moves it into
+    // the game window the moment that window exists. Keep the
+    // shell window reference (hidden) so the watchdog can tell it
+    // apart from the game window and reuse its scene.
+    installTouchExtras();
+    [g_shellWindow setHidden:YES];
     if (g_next) g_next(g_delegate, g_cmd);   // DuoKit startMenu (stock setup)
-    installTouchExtras(); // shell own full PS2 overlay
+    installTouchExtras(); // re-assert into the new game window now
     if (autoPlay) {
         // Auto-tap Play in the stock menu; if not found it stays as fallback.
         for (int i = 1; i <= 10; i++) {
@@ -1634,6 +1724,7 @@ static void doHandOver(BOOL autoPlay) {
                                     // Game VC may only exist now; re-assert
                                     // the landscape lock on it.
                                     lockGameplayToLandscape();
+                                    installTouchExtras();
                                     installHUD(); return;
                                 }
                             }
@@ -1646,6 +1737,13 @@ static void doHandOver(BOOL autoPlay) {
     }
 }
 static void handOver(BOOL autoPlay) {
+    // CONTINUE pressed: controls appear now. Force shown (a stale
+    // hidden toggle must not leave gameplay with no pad) and
+    // install the overlay synchronously, before rotation/handover.
+    [defs() setBool:NO forKey:@"GOW.touchHidden"];
+    [defs() synchronize];
+    gowLog(@"CONTINUE pressed, forcing controls shown");
+    installTouchExtras();
     BOOL portrait = g_shellWindow &&
         CGRectGetHeight(g_shellWindow.bounds) > CGRectGetWidth(g_shellWindow.bounds);
     lockGameplayToLandscape();
@@ -1661,6 +1759,8 @@ static void handOver(BOOL autoPlay) {
 static void gow_post_finish_launch(id self, SEL cmd) {
     if (g_shellShown) { if (g_next) g_next(self, cmd); return; }
     g_shellShown = YES; g_delegate = self; g_cmd = cmd;
+    [[NSFileManager defaultManager] removeItemAtPath:gowLogPath() error:nil];
+    gowLog(@"shell shown");
     GowShellVC *vc = [GowShellVC new];
     vc.onContinue = ^{ handOver(YES); };
     UIWindowScene *scene = nil;
