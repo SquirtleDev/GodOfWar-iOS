@@ -30,3 +30,15 @@ Play in stock menu (fallback if not found), FPS/RAM HUD from presents
 counter, Add Disc copies to Documents/Inbox, no credit in launcher.
 Device-verified smooth on stock build before Phase 2; Phase 2 itself
 needs CI + device retest.
+
+Fix 2026-12-21 (device screenshot): panels overlapped/clipped because
+absolute sizes exceeded a landscape phone panel. Shell now uses mock
+proportions inside the safe area, bounded shrink-to-fit labels, clipped
+panels, compact rows; CONTINUE/Save 1 always; drawn play triangle and
+green dot (no emojis/symbol glyphs anywhere in the launcher); bottom
+1.0 / Controller supported clear of the buttons; FPS counter defaults
+On before rows build. Native fullscreen fill, no black bars: stage
+Widescreen=true (--widescreen), PCSX2 present AspectRatioType::Stretch,
+classic GPU blit full surface, keys.ini widescreen pinned on, Fullscreen
+switch locked On/Native. All applied by scripts/apply_shell.py at CI
+time; no workflow re-upload needed, just rerun the workflow.

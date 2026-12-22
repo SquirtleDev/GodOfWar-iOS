@@ -17,6 +17,7 @@
 #include <os/proc.h>
 #include <objc/runtime.h>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 
 extern "C" unsigned char DuoKitHookTable[64];
@@ -57,6 +58,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [self applySettings]; // defaults first, so rows read mock values (FPS On etc.)
     UIView *v = self.view; v.backgroundColor = [UIColor blackColor];
     UIImageView *bg = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"Cover.jpg"]];
     bg.contentMode = UIViewContentModeScaleAspectFill; bg.clipsToBounds = YES;
@@ -65,15 +67,20 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [bg.topAnchor constraintEqualToAnchor:v.topAnchor], [bg.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
         [bg.leadingAnchor constraintEqualToAnchor:v.leadingAnchor], [bg.trailingAnchor constraintEqualToAnchor:v.trailingAnchor]]];
 
+    // Approved mock proportions, scaled to a landscape phone (852x393 pt):
+    // compact panels inside the safe area, left ~40%, right takes the rest.
+    // Every label gets a trailing bound + shrink-to-fit so nothing can
+    // spill over the other panel (the overlap in the device screenshot).
     UIView *left = [self panel]; UIView *right = [self panel];
     [v addSubview:left]; [v addSubview:right];
+    UILayoutGuide *safe = v.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [left.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:28],
-        [left.topAnchor constraintEqualToAnchor:v.topAnchor constant:28],
-        [left.bottomAnchor constraintEqualToAnchor:v.bottomAnchor constant:-28],
-        [left.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.42],
-        [right.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:24],
-        [right.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-28],
+        [left.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [left.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [left.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [left.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.42],
+        [right.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:16],
+        [right.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [right.topAnchor constraintEqualToAnchor:left.topAnchor],
         [right.bottomAnchor constraintEqualToAnchor:left.bottomAnchor]]];
     [self buildLeft:left]; [self buildRight:right];
@@ -83,103 +90,127 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (UIView *)panel {
     UIView *p = [UIView new];
     p.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
-    p.layer.cornerRadius = 22; p.layer.borderWidth = 1;
+    p.layer.cornerRadius = 18; p.layer.borderWidth = 1; p.clipsToBounds = YES;
     p.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
     p.translatesAutoresizingMaskIntoConstraints = NO; return p;
 }
 - (void)updateRAM {
-    double totalGB = [NSProcessInfo processInfo].physicalMemory / 1073741824.0;
+    double totalGB = round([NSProcessInfo processInfo].physicalMemory / 1073741824.0);
     double freeGB = os_proc_available_memory() / 1073741824.0;
     if (freeGB > totalGB) freeGB = totalGB;
-    NSString *s = [NSString stringWithFormat:@"● %.1f/%.1f GB Free", freeGB, totalGB];
-    NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:s];
-    [a addAttribute:NSForegroundColorAttributeName value:[UIColor systemGreenColor] range:NSMakeRange(0, 1)];
-    self.ramLabel.attributedText = a;
+    self.ramLabel.text = [NSString stringWithFormat:@"%.1f/%.1f GB Free", freeGB, totalGB];
 }
 - (UIButton *)rowButton:(NSString *)title detail:(NSString *)detail action:(SEL)action primary:(BOOL)primary {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.backgroundColor = primary ? redAccent() : [[UIColor whiteColor] colorWithAlphaComponent:0.10];
-    b.layer.cornerRadius = 14; b.translatesAutoresizingMaskIntoConstraints = NO;
+    b.layer.cornerRadius = 12; b.clipsToBounds = YES;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
     b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    NSString *t = primary ? [@"▶  " stringByAppendingString:title] : title;
-    [b setTitle:t forState:UIControlStateNormal];
+    [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = serifFont(primary ? 30 : 22);
-    b.titleEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 0);
-    UILabel *d = label(detail, [UIFont systemFontOfSize:15], [[UIColor whiteColor] colorWithAlphaComponent:0.75]);
+    b.titleLabel.font = serifFont(primary ? 25 : 18);
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.7;
+    b.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    // Primary gets a drawn play triangle (no emoji/symbol glyphs anywhere).
+    b.titleEdgeInsets = UIEdgeInsetsMake(0, primary ? 44 : 16, 0, primary ? 70 : 125); // reserve detail space
+    if (primary) {
+        CAShapeLayer *tri = [CAShapeLayer layer];
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(18, 13)];
+        [path addLineToPoint:CGPointMake(18, 33)];
+        [path addLineToPoint:CGPointMake(34, 23)];
+        [path closePath];
+        tri.path = path.CGPath;
+        tri.fillColor = [UIColor whiteColor].CGColor;
+        [b.layer addSublayer:tri];
+    }
+    UILabel *d = label(detail, [UIFont systemFontOfSize:12], [[UIColor whiteColor] colorWithAlphaComponent:0.75]);
+    d.adjustsFontSizeToFitWidth = YES; d.minimumScaleFactor = 0.7;
+    d.lineBreakMode = NSLineBreakByTruncatingTail;
     [b addSubview:d];
     [NSLayoutConstraint activateConstraints:@[
-        [d.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-16],
-        [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor]]];
+        [d.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-14],
+        [d.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
+        [d.leadingAnchor constraintGreaterThanOrEqualToAnchor:b.leadingAnchor constant:(primary ? 205 : 152)]]];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 - (void)buildLeft:(UIView *)p {
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60@3x.png"]];
-    icon.layer.cornerRadius = 16; icon.clipsToBounds = YES;
+    icon.layer.cornerRadius = 13; icon.clipsToBounds = YES;
     icon.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:icon];
-    UILabel *title = label(@"GOD OF WAR", serifFont(38), [UIColor whiteColor]);
-    UILabel *sub = label(@"PS2  •  USA  •  Native recomp", [UIFont systemFontOfSize:16],
+    UILabel *title = label(@"GOD OF WAR", serifFont(27), [UIColor whiteColor]);
+    UILabel *sub = label(@"PS2  •  USA  •  Native recomp", [UIFont systemFontOfSize:13],
                          [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
-    self.ramLabel = label(@"● 3.8/6.0 GB Free", [UIFont systemFontOfSize:16],
+    self.ramLabel = label(@"3.8/6.0 GB Free", [UIFont systemFontOfSize:13],
                           [[UIColor whiteColor] colorWithAlphaComponent:0.9]);
-    // green dot via attributed string
-    NSMutableAttributedString *ram = [[NSMutableAttributedString alloc] initWithString:self.ramLabel.text];
-    [ram addAttribute:NSForegroundColorAttributeName value:[UIColor systemGreenColor] range:NSMakeRange(0, 1)];
-    self.ramLabel.attributedText = ram;
-    [p addSubview:title]; [p addSubview:sub]; [p addSubview:self.ramLabel];
-    BOOL hasSave = [self hasSave];
-    UIButton *cont = [self rowButton:(hasSave ? @"CONTINUE" : @"PLAY")
-                              detail:(hasSave ? @"Save 1" : @"New Game")
+    UIView *dot = [UIView new]; // drawn green dot, vertically centered with the RAM text
+    dot.backgroundColor = [UIColor systemGreenColor];
+    dot.layer.cornerRadius = 4; dot.translatesAutoresizingMaskIntoConstraints = NO;
+    for (UILabel *l in @[title, sub, self.ramLabel]) {
+        l.adjustsFontSizeToFitWidth = YES; l.minimumScaleFactor = 0.65;
+        l.lineBreakMode = NSLineBreakByTruncatingTail; [p addSubview:l];
+    }
+    [p addSubview:dot];
+    // Approved mock: always CONTINUE / Save 1 (save detection missed the
+    // real card location and showed PLAY on device).
+    UIButton *cont = [self rowButton:@"CONTINUE" detail:@"Save 1"
                               action:@selector(continueTapped) primary:YES];
     UIButton *disc = [self rowButton:@"Add Disc" detail:@"ISO copied to Inbox" action:@selector(addDisc) primary:NO];
     UIButton *saves = [self rowButton:@"Saves" detail:@"Memory card + states" action:@selector(showSaves) primary:NO];
     UIButton *touch = [self rowButton:@"Touch Layout" detail:@"PS2 buttons  •  edit" action:@selector(touchLayout) primary:NO];
     for (UIButton *b in @[cont, disc, saves, touch]) [p addSubview:b];
-    UILabel *ver = label(@"1.0", [UIFont systemFontOfSize:14], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
-    UILabel *ctrl = label([GCController controllers].count ? @"Controller supported  •  connected" : @"Controller supported",
-                          [UIFont systemFontOfSize:14], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
-    self.statusLabel = label(@"", [UIFont systemFontOfSize:13], [UIColor systemGreenColor]);
+    UILabel *ver = label(@"1.0", [UIFont systemFontOfSize:12], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    UILabel *ctrl = label(@"Controller supported", [UIFont systemFontOfSize:12],
+                          [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    ctrl.adjustsFontSizeToFitWidth = YES; ctrl.minimumScaleFactor = 0.7;
+    self.statusLabel = label(@"", [UIFont systemFontOfSize:11], [UIColor systemGreenColor]);
+    self.statusLabel.adjustsFontSizeToFitWidth = YES; self.statusLabel.minimumScaleFactor = 0.7;
+    self.statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [p addSubview:ver]; [p addSubview:ctrl]; [p addSubview:self.statusLabel];
-    CGFloat m = 24;
+    CGFloat m = 18;
     [NSLayoutConstraint activateConstraints:@[
         [icon.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [icon.topAnchor constraintEqualToAnchor:p.topAnchor constant:m],
-        [icon.widthAnchor constraintEqualToConstant:84], [icon.heightAnchor constraintEqualToConstant:84],
-        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:18],
-        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:m + 4],
+        [icon.widthAnchor constraintEqualToConstant:64], [icon.heightAnchor constraintEqualToConstant:64],
+        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:m + 2],
         [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
-        [self.ramLabel.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [self.ramLabel.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:4],
+        [sub.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
+        [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2],
+        [dot.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [dot.widthAnchor constraintEqualToConstant:8], [dot.heightAnchor constraintEqualToConstant:8],
+        [dot.centerYAnchor constraintEqualToAnchor:self.ramLabel.centerYAnchor],
+        [self.ramLabel.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:6],
+        [self.ramLabel.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
+        [self.ramLabel.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:2],
         [cont.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
         [cont.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
-        [cont.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:22],
-        [cont.heightAnchor constraintEqualToConstant:64],
+        [cont.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:14],
+        [cont.heightAnchor constraintEqualToConstant:46],
         [disc.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [disc.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [disc.topAnchor constraintEqualToAnchor:cont.bottomAnchor constant:14],
-        [disc.heightAnchor constraintEqualToConstant:52],
+        [disc.topAnchor constraintEqualToAnchor:cont.bottomAnchor constant:10],
+        [disc.heightAnchor constraintEqualToConstant:37],
         [saves.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [saves.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [saves.topAnchor constraintEqualToAnchor:disc.bottomAnchor constant:12],
-        [saves.heightAnchor constraintEqualToConstant:52],
+        [saves.topAnchor constraintEqualToAnchor:disc.bottomAnchor constant:10],
+        [saves.heightAnchor constraintEqualToConstant:37],
         [touch.leadingAnchor constraintEqualToAnchor:cont.leadingAnchor],
         [touch.trailingAnchor constraintEqualToAnchor:cont.trailingAnchor],
-        [touch.topAnchor constraintEqualToAnchor:saves.bottomAnchor constant:12],
-        [touch.heightAnchor constraintEqualToConstant:52],
+        [touch.topAnchor constraintEqualToAnchor:saves.bottomAnchor constant:10],
+        [touch.heightAnchor constraintEqualToConstant:37],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
-        [self.statusLabel.topAnchor constraintEqualToAnchor:touch.bottomAnchor constant:10],
+        [self.statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-m],
+        [self.statusLabel.topAnchor constraintEqualToAnchor:touch.bottomAnchor constant:6],
         [ver.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:m],
-        [ver.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-14],
+        [ver.topAnchor constraintGreaterThanOrEqualToAnchor:self.statusLabel.bottomAnchor constant:4],
+        [ver.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-10],
+        [ctrl.leadingAnchor constraintGreaterThanOrEqualToAnchor:ver.trailingAnchor constant:12],
         [ctrl.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
-        [ctrl.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-14]]];
-}
-- (BOOL)hasSave {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docs error:nil])
-        if ([f.pathExtension.lowercaseString isEqualToString:@"ps2"] || [f containsString:@"card"]) return YES;
-    return NO;
+        [ctrl.centerYAnchor constraintEqualToAnchor:ver.centerYAnchor]]];
 }
 - (void)continueTapped { [self applySettings]; if (self.onContinue) self.onContinue(); }
 - (void)touchLayout { [self applySettings]; if (self.onOpenDuoKit) self.onOpenDuoKit(); }
@@ -204,9 +235,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (void)showSaves {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSMutableArray *found = [NSMutableArray array];
-    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docs error:nil])
-        if ([f.pathExtension.lowercaseString isEqualToString:@"ps2"] || [f containsString:@"card"] || [f containsString:@"state"])
-            [found addObject:f];
+    NSDirectoryEnumerator *walk = [[NSFileManager defaultManager] enumeratorAtPath:docs];
+    for (NSString *f in walk)
+        if ([f.pathExtension.lowercaseString isEqualToString:@"ps2"] || [f.lastPathComponent containsString:@"card"] || [f.lastPathComponent containsString:@"state"])
+            [found addObject:f.lastPathComponent];
     NSString *msg = found.count ? [found componentsJoinedByString:@"\n"]
                                 : @"No memory card yet — start the game and save once.";
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Saves" message:msg
@@ -216,15 +248,19 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 }
 
 // Settings rows: label, value label, switch. Values drive real DK5.* keys.
+// Compact 33pt row pitch so all 8 rows + note fit a landscape phone panel
+// with no overlap; name/value are bounded and shrink instead of colliding.
 - (void)buildRight:(UIView *)p {
-    UILabel *title = label(@"SETTINGS", serifFont(32), [UIColor whiteColor]);
-    UILabel *tuned = label(@"iPhone 14 tuned", [UIFont systemFontOfSize:15],
+    UILabel *title = label(@"SETTINGS", serifFont(26), [UIColor whiteColor]);
+    UILabel *tuned = label(@"iPhone 14 tuned", [UIFont systemFontOfSize:13],
                            [UIColor colorWithRed:1 green:0.55 blue:0.5 alpha:1]);
+    tuned.adjustsFontSizeToFitWidth = YES; tuned.minimumScaleFactor = 0.7;
     [p addSubview:title]; [p addSubview:tuned];
     [NSLayoutConstraint activateConstraints:@[
-        [title.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
-        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:24],
-        [tuned.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
+        [title.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
+        [title.topAnchor constraintEqualToAnchor:p.topAnchor constant:16],
+        [tuned.leadingAnchor constraintGreaterThanOrEqualToAnchor:title.trailingAnchor constant:12],
+        [tuned.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
         [tuned.centerYAnchor constraintEqualToAnchor:title.centerYAnchor]]];
     NSArray *rows = @[
         @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
@@ -233,37 +269,45 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @[@"Frame generation", @"framegen"], @[@"Fullscreen", @"fullscreen"]];
     UIView *prev = title;
     for (NSArray *row in rows) {
-        UILabel *name = label(row[0], [UIFont systemFontOfSize:19], [UIColor whiteColor]);
-        UILabel *value = label([self valueText:row[1]], [UIFont systemFontOfSize:17],
+        UILabel *name = label(row[0], [UIFont systemFontOfSize:16], [UIColor whiteColor]);
+        UILabel *value = label([self valueText:row[1]], [UIFont systemFontOfSize:15],
                                [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+        for (UILabel *l in @[name, value]) {
+            l.adjustsFontSizeToFitWidth = YES; l.minimumScaleFactor = 0.7;
+            l.lineBreakMode = NSLineBreakByTruncatingTail;
+        }
         value.tag = 100; value.accessibilityIdentifier = row[1];
         UISwitch *sw = [UISwitch new];
         sw.onTintColor = redAccent(); sw.accessibilityIdentifier = row[1];
         sw.on = [self switchOn:row[1]];
-        if ([row[1] isEqualToString:@"fullscreen"]) sw.enabled = NO;
+        sw.transform = CGAffineTransformMakeScale(0.85, 0.85); // mock-sized switch
         [sw addTarget:self action:@selector(settingChanged:) forControlEvents:UIControlEventValueChanged];
         UIView *line = [UIView new];
         line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
         for (UIView *x in @[name, value, sw, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
         [NSLayoutConstraint activateConstraints:@[
-            [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
-            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 20 : 16)],
-            [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
+            [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
+            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 8 : 6)],
+            [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
             [sw.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
-            [value.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-16],
+            [value.trailingAnchor constraintEqualToAnchor:sw.leadingAnchor constant:-12],
             [value.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
-            [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
-            [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-24],
-            [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:12],
+            [name.trailingAnchor constraintLessThanOrEqualToAnchor:value.leadingAnchor constant:-10],
+            [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
+            [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-20],
+            [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:5],
             [line.heightAnchor constraintEqualToConstant:1]]];
         prev = line;
     }
-    UILabel *note = label(@"Changes apply next launch where noted", [UIFont systemFontOfSize:14],
+    UILabel *note = label(@"Changes apply next launch where noted", [UIFont systemFontOfSize:12],
                           [[UIColor whiteColor] colorWithAlphaComponent:0.7]);
+    note.adjustsFontSizeToFitWidth = YES; note.minimumScaleFactor = 0.7;
     [p addSubview:note];
     [NSLayoutConstraint activateConstraints:@[
-        [note.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:24],
-        [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-18]]];
+        [note.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:20],
+        [note.trailingAnchor constraintLessThanOrEqualToAnchor:p.trailingAnchor constant:-20],
+        [note.topAnchor constraintGreaterThanOrEqualToAnchor:prev.bottomAnchor constant:6],
+        [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-10]]];
 }
 - (BOOL)switchOn:(NSString *)key {
     if ([key isEqualToString:@"resolution"]) return [defs() integerForKey:@"DK5.resolution"] != 1;
@@ -273,7 +317,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
     if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
     if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"];
-    return YES; // fullscreen native, always
+    return YES; // fullscreen native, always on
 }
 - (NSString *)valueText:(NSString *)key {
     if ([key isEqualToString:@"resolution"]) {
@@ -290,7 +334,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 }
 - (void)settingChanged:(UISwitch *)sw {
     NSString *key = sw.accessibilityIdentifier; BOOL on = sw.on;
-    if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
+    if ([key isEqualToString:@"fullscreen"]) {
+        [sw setOn:YES animated:YES]; // native fullscreen stays on, no black bars
+    }
+    else if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
     else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
     else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
     else if ([key isEqualToString:@"touch"]) [defs() setBool:!on forKey:@"GOW.touchHidden"];
@@ -314,6 +361,28 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"GOW.fpsCounter"]) [defs() setBool:YES forKey:@"GOW.fpsCounter"];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
+    [self forceWidescreenKeys];
+}
+// keys.ini 'widescreen = off' (quick menu) overrides --widescreen and brings
+// back black bars; pin it on wherever the game keeps it under Documents.
+- (void)forceWidescreenKeys {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSDirectoryEnumerator *walk = [[NSFileManager defaultManager] enumeratorAtPath:docs];
+    for (NSString *f in walk) {
+        if (![f.lastPathComponent isEqualToString:@"keys.ini"]) continue;
+        NSString *path = [docs stringByAppendingPathComponent:f];
+        NSMutableString *text = [NSMutableString stringWithContentsOfFile:path
+                                                                 encoding:NSUTF8StringEncoding error:nil];
+        if (!text) continue;
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*widescreen\\s*=.*$"
+                                                                            options:0 error:nil];
+        if ([re numberOfMatchesInString:text options:0 range:NSMakeRange(0, text.length)])
+            [re replaceMatchesInString:text options:0 range:NSMakeRange(0, text.length)
+                          withTemplate:@"widescreen = on"];
+        else
+            [text appendString:@"\nwidescreen = on\n"];
+        [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
 }
 @end
 
