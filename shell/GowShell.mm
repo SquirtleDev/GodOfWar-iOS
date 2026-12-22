@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <initializer_list> // range-for over {"..."} in lockGameplayToLandscape; UIKit does not pull this in
 
 extern "C" unsigned char DuoKitHookTable[64];
 extern const char *kFontB64; // defined at end of file (Noto Serif SemiBold subset, OFL)
