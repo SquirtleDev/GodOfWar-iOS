@@ -177,3 +177,23 @@ until next CI run + install.
 - Not device-verified yet: DuoKit pad view classes/alpha/transform
   against pad rebuilds and press animations, DKDPad base-layer
   hiding, slider layout on device.
+
+## Controls not popping up in gameplay fix (2026-12-21 night)
+
+- Root cause found by disassembling the DuoKit framework binary:
+  `DK5.touchMode` enum is 0 = Auto (pad hides itself when a
+  controller is connected), 1 = Always On, 2 = Hidden, and DuoKit's
+  registered default is 0/Auto. The shell previously wrote 0 for
+  hidden and never pinned the mode on launch, so gameplay could end
+  up with no controls at all.
+- Fix: shell pins `DK5.touchMode` from `GOW.touchHidden` (shown = 1
+  Always On, hidden = 2) in applySettings and again at handover;
+  `setTouchHidden:` writes 2/1, never 0.
+- Belt and braces in game: the ~4x/sec pad-style pass now also
+  unhides the `DKTouchView` pad container (alpha 1, brought to
+  front) and every DKDPad/DKFaceButtons/DKStick/DKPadButton when
+  controls are shown (finger-look right stick still removed after).
+- L3/R3 + finger-look extras install now retries for ~30 s if no
+  window exists yet instead of giving up for the session, and the
+  extras window is re-shown if anything hid it.
+- Not device-verified yet: pad appearance on device after rerun.

@@ -556,6 +556,13 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"GOW.controlOpacity"]) [defs() setDouble:0.35 forKey:@"GOW.controlOpacity"];
     if (![defs() objectForKey:@"GOW.controlSize"]) [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
     [self writeAspectFile];
+    // DuoKit touchMode enum (verified in the framework binary):
+    // 0 = Auto (pad hides itself when a controller is connected),
+    // 1 = Always On, 2 = Hidden. Its registered default is 0/Auto,
+    // which can leave gameplay with no controls at all, so pin the
+    // mode from our own Touch controls switch every launch.
+    [defs() setInteger:([defs() boolForKey:@"GOW.touchHidden"] ? 2 : 1)
+                forKey:@"DK5.touchMode"];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
     [self forceWidescreenKeys];
@@ -584,11 +591,13 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 // ---- Touch Layout editor (shell only, never launches the game) ----
 - (void)setTouchHidden:(BOOL)hidden {
     [defs() setBool:hidden forKey:@"GOW.touchHidden"];
-    // DuoKit's own overlay switch. The enum is not documented in the
-    // closed framework; 0 = hidden, 1 = shown is the plain reading.
-    // The editor preview below always shows the controls either way,
-    // dimmed while hidden, so editing works in both states.
-    [defs() setInteger:(hidden ? 0 : 1) forKey:@"DK5.touchMode"];
+    // DuoKit's own overlay switch, enum verified in the framework
+    // binary: 0 = Auto (hides when a controller connects), 1 = Always
+    // On, 2 = Hidden. Never write 0: Auto is how gameplay ended up
+    // with no controls. The editor preview below always shows the
+    // controls either way, dimmed while hidden, so editing works in
+    // both states.
+    [defs() setInteger:(hidden ? 2 : 1) forKey:@"DK5.touchMode"];
     [defs() synchronize];
     [self syncTouchEditor];
     for (UIView *x in self.view.subviews) [self refreshValues:x];
@@ -1076,11 +1085,13 @@ static void installHUD(void) {
         self.hiddenRightStick = nil;
     }
     double opacity = gowControlOpacity(), scale = gowControlSize();
+    BOOL touchHidden = [defs() boolForKey:@"GOW.touchHidden"];
     Class dpadClass = objc_getClass("DKDPad");
     Class faceClass = objc_getClass("DKFaceButtons");
     Class stickClass = objc_getClass("DKStick");
     Class buttonClass = objc_getClass("DKPadButton");
-    if (!dpadClass && !faceClass && !stickClass && !buttonClass) return;
+    Class padClass = objc_getClass("DKTouchView"); // pad container
+    if (!dpadClass && !faceClass && !stickClass && !buttonClass && !padClass) return;
     UIView *rightmost = nil;
     CGFloat bestX = -1;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
@@ -1094,7 +1105,22 @@ static void installHUD(void) {
                 BOOL isFace = faceClass && [x isKindOfClass:faceClass];
                 BOOL isStick = stickClass && [x isKindOfClass:stickClass];
                 BOOL isButton = buttonClass && [x isKindOfClass:buttonClass];
+                if (padClass && [x isKindOfClass:padClass] && !touchHidden) {
+                    // Controls must actually pop up in gameplay: if
+                    // DuoKit's Auto mode or a stale visibility pass
+                    // hid the pad container, undo it and keep the pad
+                    // above the game surface. Children get the
+                    // opacity below; the container itself stays 1.
+                    x.hidden = NO;
+                    x.alpha = 1.0;
+                    x.userInteractionEnabled = YES;
+                    [x.superview bringSubviewToFront:x];
+                }
                 if (isDPad || isFace || isStick || isButton) {
+                    if (!touchHidden) {
+                        x.hidden = NO;
+                        x.userInteractionEnabled = YES;
+                    }
                     x.alpha = opacity;
                     double k = isFace ? scale * 0.85 : scale;
                     x.transform = CGAffineTransformMakeScale(k, k);
@@ -1132,6 +1158,7 @@ static void installHUD(void) {
 }
 - (void)tick {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
+    if (self.window.hidden) [self.window setHidden:NO];
     self.l3.hidden = hidden;
     self.r3.hidden = hidden;
     self.l3.alpha = gowControlOpacity();
@@ -1203,8 +1230,16 @@ static void installTouchExtras(void) {
             if ([s isKindOfClass:[UIWindowScene class]]) {
                 scene = (UIWindowScene *)s;
                 for (UIWindow *w in scene.windows) if (w.isKeyWindow) win = w;
+                if (!win) win = scene.windows.firstObject;
             }
-        if (!win || !scene) return;
+        if (!win || !scene) {
+            // No window yet (rotation/handover still settling): keep
+            // retrying instead of giving up, or L3/R3 + finger look
+            // never install for the whole session.
+            static int attempts = 0;
+            if (++attempts <= 30) installTouchExtras();
+            return;
+        }
         GowTouchExtras *extras = [GowTouchExtras new];
         extras.window = [[GowExtrasWindow alloc] initWithWindowScene:scene];
         extras.window.backgroundColor = [UIColor clearColor];
@@ -1305,6 +1340,12 @@ static void lockGameplayToLandscape(void) {
 }
 
 static void doHandOver(BOOL autoPlay) {
+    // Re-pin DuoKit's pad mode right before it reads settings:
+    // 1 = Always On, 2 = Hidden (never 0/Auto, which can hide the
+    // controls in gameplay when a controller is detected).
+    [defs() setInteger:([defs() boolForKey:@"GOW.touchHidden"] ? 2 : 1)
+                forKey:@"DK5.touchMode"];
+    [defs() synchronize];
     [g_shellWindow setHidden:YES]; g_shellWindow = nil;
     if (g_next) g_next(g_delegate, g_cmd);   // DuoKit startMenu (stock setup)
     installTouchExtras(); // L3/R3 + finger look over the DuoKit pad
