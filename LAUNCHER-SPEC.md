@@ -58,3 +58,39 @@ Preview re-rendered at mock size with the real embedded Noto Serif
 SemiBold: your_files/gow-launcher-mock-vs-new.png. Backdrop crop differs
 slightly (stage Cover.jpg aspect-fill vs mock crop). Not device-verified
 until next CI run + install.
+
+## Portrait, Touch Layout editor, aspect modes (2026-12-21 night)
+
+- Orientation: landscape is the exact approved mock (panel fractions
+  unchanged). Portrait stacks the same two panels full-width
+  (16pt margins, 352pt each, 14pt gap) with the settings value column
+  moved left so nothing truncates; a scroll view only scrolls on
+  screens too short for both panels. Rotation relayouts live.
+- Touch Layout opens an in-shell editor only: it never hands over to
+  DuoKit and never starts the game. PS2 controls (L2/L1/R1/R2, D-pad,
+  both sticks, triangle/square/circle/cross drawn as shapes,
+  SELECT/START) are draggable, positions persist in
+  `GOW.touchLayout.*`, Reset restores defaults, Done returns.
+  Show/hide toggle: `GOW.touchHidden` + `DK5.touchMode` 1/0 (enum
+  undocumented in the closed framework, not device-proven); editor
+  preview dims while hidden but stays editable.
+- Aspect ratio selector (Settings, replaces the Fullscreen switch):
+  Native / 16:9 / 4:3 / Stretch, tap to cycle, stored in
+  `GOW.aspectMode`, written to `Documents/gow-aspect.txt` for the
+  engine. Applies next launch.
+  - Native (default): Hor+ FOV patch
+    (`patches/SCUS-97399_D6385328.pnach`, PCSX2 Widescreen 16:9 by
+    nemesis2000 & CRASHARKI adapted: aspect floats 1.778 -> 2.168,
+    menu factor 1/1.778 -> 1/2.168) fills the 852x393 screen by
+    showing more on the sides. No stretch, no bars in landscape.
+  - 16:9: Hor+ at 16:9, minimal side bars for the aspect difference.
+  - 4:3: original FOV/picture, side bars.
+  - Stretch: 16:9 picture stretched to fill.
+  - Engine: `scripts/apply_shell.py` adds the pnach to port.sh and
+    injects mode readers into system.cpp (game aspect floats +
+    widescreen flag per mode), wire.cpp (PCSX2 present, native =
+    custom aspect ratio) and gpu.cpp (classic present). The old
+    stretch-to-fill present patch is removed.
+  - Not device-verified yet: HUD/menu/FMV framing and culling at
+    2.168 aspect, menu-background factor in non-native modes,
+    DK5.touchMode enum.

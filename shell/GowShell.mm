@@ -48,10 +48,20 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 
 @interface GowShellVC : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic, copy) void (^onContinue)(void);
-@property(nonatomic, copy) void (^onOpenDuoKit)(void);
 @property(nonatomic, strong) UILabel *ramLabel;
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) NSTimer *ramTimer;
+@property(nonatomic, strong) UIScrollView *scrollView;
+@property(nonatomic, strong) UIView *leftPanel;
+@property(nonatomic, strong) UIView *rightPanel;
+@property(nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *valueConstraints;
+@property(nonatomic, strong) UIView *touchEditor;
+@property(nonatomic, strong) UIView *touchTopBar;
+@property(nonatomic, strong) UIView *touchBottomBar;
+@property(nonatomic, strong) UIView *touchContainer;
+@property(nonatomic, strong) NSMutableArray<UIView *> *touchControls;
+@property(nonatomic, strong) UISwitch *touchShowSwitch;
+@property(nonatomic, strong) UILabel *touchShowLabel;
 @end
 
 @implementation GowShellVC
@@ -67,37 +77,65 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [bg.topAnchor constraintEqualToAnchor:v.topAnchor], [bg.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
         [bg.leadingAnchor constraintEqualToAnchor:v.leadingAnchor], [bg.trailingAnchor constraintEqualToAnchor:v.trailingAnchor]]];
 
-    // Approved mock proportions, scaled to a landscape phone (852x393 pt):
-    // compact panels inside the safe area, left ~40%, right takes the rest.
-    // Every label gets a trailing bound + shrink-to-fit so nothing can
-    // spill over the other panel (the overlap in the device screenshot).
-    UIView *left = [self panel]; UIView *right = [self panel];
-    [v addSubview:left]; [v addSubview:right];
-    // Exact mock fractions of the full frame (mock 1170x541, same ratio
-    // as the phone): left x38 y38 w465 h465, right x545 w588, gap 42.
-    // Safe-area insets made the panels narrower/taller than the mock.
-    UIView *spacerL = [UIView new]; UIView *spacerR = [UIView new]; UIView *spacerT = [UIView new];
-    for (UIView *sp in @[spacerL, spacerR, spacerT]) {
-        sp.translatesAutoresizingMaskIntoConstraints = NO; sp.hidden = YES; [v addSubview:sp];
-    }
-    [NSLayoutConstraint activateConstraints:@[
-        [spacerL.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
-        [spacerL.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.0325],
-        [spacerR.leadingAnchor constraintEqualToAnchor:v.leadingAnchor],
-        [spacerR.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.4658],
-        [spacerT.topAnchor constraintEqualToAnchor:v.topAnchor],
-        [spacerT.heightAnchor constraintEqualToAnchor:v.heightAnchor multiplier:0.0702],
-        [left.leadingAnchor constraintEqualToAnchor:spacerL.trailingAnchor],
-        [left.topAnchor constraintEqualToAnchor:spacerT.bottomAnchor],
-        [left.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.3974],
-        [left.heightAnchor constraintEqualToAnchor:v.heightAnchor multiplier:0.8595],
-        [right.leadingAnchor constraintEqualToAnchor:spacerR.trailingAnchor],
-        [right.topAnchor constraintEqualToAnchor:left.topAnchor],
-        [right.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.5026],
-        [right.heightAnchor constraintEqualToAnchor:left.heightAnchor]]];
-    [self buildLeft:left]; [self buildRight:right];
+    // Landscape: exact approved mock fractions of the full frame
+    // (mock 1170x541: left x38 y38 w465 h465, right x545 w588, gap 42).
+    // Portrait: the same two panels stacked full-width, nothing
+    // truncated; the scroll view only scrolls on screens too short
+    // for both panels at full content height.
+    self.valueConstraints = [NSMutableArray array];
+    self.scrollView = [UIScrollView new];
+    self.scrollView.backgroundColor = [UIColor clearColor];
+    self.scrollView.showsVerticalScrollIndicator = NO;
+    [v addSubview:self.scrollView];
+    self.leftPanel = [self panel]; self.rightPanel = [self panel];
+    self.leftPanel.translatesAutoresizingMaskIntoConstraints = YES;
+    self.rightPanel.translatesAutoresizingMaskIntoConstraints = YES;
+    [self.scrollView addSubview:self.leftPanel];
+    [self.scrollView addSubview:self.rightPanel];
+    [self buildLeft:self.leftPanel]; [self buildRight:self.rightPanel];
+    [self buildTouchEditor];
     [self updateRAM];
     self.ramTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(updateRAM) userInfo:nil repeats:YES];
+}
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self layoutPanels];
+    [self layoutTouchEditor];
+}
+- (void)layoutPanels {
+    CGRect b = self.view.bounds;
+    CGFloat W = CGRectGetWidth(b), H = CGRectGetHeight(b);
+    if (W <= 0 || H <= 0) return;
+    self.scrollView.frame = b;
+    BOOL landscape = W >= H;
+    if (landscape) {
+        self.scrollView.scrollEnabled = NO;
+        self.scrollView.contentSize = b.size;
+        self.scrollView.contentOffset = CGPointZero;
+        self.leftPanel.frame = CGRectMake(W * 0.0325, H * 0.0702, W * 0.3974, H * 0.8595);
+        self.rightPanel.frame = CGRectMake(W * 0.4658, H * 0.0702, W * 0.5026, H * 0.8595);
+        for (NSLayoutConstraint *c in self.valueConstraints) c.constant = 231;
+    } else {
+        CGFloat margin = 16, gap = 14;
+        CGFloat top = self.view.safeAreaInsets.top + 14;
+        CGFloat panelW = W - margin * 2;
+        // Full content height for both panels: no row, button or label
+        // is squeezed or truncated in portrait.
+        CGFloat panelH = 352;
+        CGFloat total = top + panelH + gap + panelH + 16;
+        self.scrollView.contentSize = CGSizeMake(W, total);
+        self.scrollView.scrollEnabled = total > H;
+        self.leftPanel.frame = CGRectMake(margin, top, panelW, panelH);
+        self.rightPanel.frame = CGRectMake(margin, top + panelH + gap, panelW, panelH);
+        // Settings value column moves left so values and switches both
+        // fit the narrower stacked panel at full size.
+        CGFloat valueX = MAX(172.0, panelW * 0.50);
+        for (NSLayoutConstraint *c in self.valueConstraints) c.constant = valueX;
+    }
 }
 - (UIView *)panel {
     UIView *p = [UIView new];
@@ -232,7 +270,14 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [ctrl.centerYAnchor constraintEqualToAnchor:ver.centerYAnchor]]];
 }
 - (void)continueTapped { [self applySettings]; if (self.onContinue) self.onContinue(); }
-- (void)touchLayout { [self applySettings]; if (self.onOpenDuoKit) self.onOpenDuoKit(); }
+- (void)touchLayout {
+    // Edit mode only: show the PS2 controls in the shell. This must
+    // never hand over to DuoKit or start the game.
+    [self syncTouchEditor];
+    self.touchEditor.hidden = NO;
+    [self.view bringSubviewToFront:self.touchEditor];
+    [self layoutTouchEditor];
+}
 - (void)addDisc {
     UIDocumentPickerViewController *picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
@@ -285,7 +330,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
         @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
         @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
-        @[@"Frame generation", @"framegen"], @[@"Fullscreen", @"fullscreen"]];
+        @[@"Frame generation", @"framegen"], @[@"Aspect ratio", @"aspect"]];
     UIView *prev = title;
     for (NSArray *row in rows) {
         UILabel *name = label(row[0], [UIFont systemFontOfSize:14], [UIColor whiteColor]);
@@ -296,6 +341,41 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             l.lineBreakMode = NSLineBreakByTruncatingTail;
         }
         value.tag = 100; value.accessibilityIdentifier = row[1];
+        if ([row[1] isEqualToString:@"aspect"]) {
+            // Aspect ratio selector: tap to cycle Native / 16:9 / 4:3 /
+            // Stretch. Native = Hor+ FOV expanded to the screen aspect,
+            // fill with no stretch (see patches/ + apply_shell.py).
+            value.hidden = YES;
+            UIButton *sel = [UIButton buttonWithType:UIButtonTypeCustom];
+            sel.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.10];
+            sel.layer.cornerRadius = 8; sel.clipsToBounds = YES;
+            sel.titleLabel.font = [UIFont systemFontOfSize:14];
+            sel.titleLabel.adjustsFontSizeToFitWidth = YES;
+            sel.titleLabel.minimumScaleFactor = 0.7;
+            [sel setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            sel.tag = 101; sel.accessibilityIdentifier = @"aspect";
+            [sel addTarget:self action:@selector(cycleAspect) forControlEvents:UIControlEventTouchUpInside];
+            UIView *line = [UIView new];
+            line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25];
+            for (UIView *x in @[name, value, sel, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
+            NSLayoutConstraint *vc = [sel.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:231];
+            [self.valueConstraints addObject:vc];
+            [NSLayoutConstraint activateConstraints:@[
+                [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+                [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:6],
+                vc,
+                [sel.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
+                [sel.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
+                [sel.heightAnchor constraintEqualToConstant:28],
+                [name.trailingAnchor constraintLessThanOrEqualToAnchor:sel.leadingAnchor constant:-10],
+                [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
+                [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
+                [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:5],
+                [line.heightAnchor constraintEqualToConstant:1]]];
+            [self refreshAspectButton:sel];
+            prev = line;
+            continue;
+        }
         UISwitch *sw = [UISwitch new];
         sw.onTintColor = redAccent(); sw.accessibilityIdentifier = row[1];
         sw.on = [self switchOn:row[1]];
@@ -309,7 +389,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 10 : 6)],
             [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
             [sw.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
-            [value.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:231],
+            [self valueConstraintFor:value panel:p],
             [value.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
             [value.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
             [name.trailingAnchor constraintLessThanOrEqualToAnchor:value.leadingAnchor constant:-10],
@@ -329,6 +409,35 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [note.topAnchor constraintGreaterThanOrEqualToAnchor:prev.bottomAnchor constant:6],
         [note.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-9]]];
 }
+- (NSLayoutConstraint *)valueConstraintFor:(UILabel *)value panel:(UIView *)p {
+    NSLayoutConstraint *c = [value.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:231];
+    [self.valueConstraints addObject:c];
+    return c;
+}
+- (NSString *)aspectMode {
+    NSString *m = [defs() stringForKey:@"GOW.aspectMode"];
+    return m.length ? m : @"native";
+}
+- (void)writeAspectFile {
+    // The engine reads this before it starts (apply_shell.py injects
+    // the reader): native / 16:9 / 4:3 / stretch.
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    [[self aspectMode] writeToFile:[docs stringByAppendingPathComponent:@"gow-aspect.txt"]
+                        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+- (void)refreshAspectButton:(UIButton *)b {
+    [b setTitle:[NSString stringWithFormat:@"%@  \u203a", [self valueText:@"aspect"]]
+       forState:UIControlStateNormal];
+}
+- (void)cycleAspect {
+    NSArray *modes = @[@"native", @"16:9", @"4:3", @"stretch"];
+    NSUInteger i = [modes indexOfObject:[self aspectMode]];
+    NSString *next = modes[(i == NSNotFound ? 0 : i + 1) % modes.count];
+    [defs() setObject:next forKey:@"GOW.aspectMode"];
+    [defs() synchronize];
+    [self writeAspectFile];
+    for (UIView *x in self.view.subviews) [self refreshValues:x];
+}
 - (BOOL)switchOn:(NSString *)key {
     if ([key isEqualToString:@"resolution"]) return [defs() integerForKey:@"DK5.resolution"] != 1;
     if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] != 30;
@@ -337,7 +446,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
     if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
     if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"];
-    return YES; // fullscreen native, always on
+    return YES;
 }
 - (NSString *)valueText:(NSString *)key {
     if ([key isEqualToString:@"resolution"]) {
@@ -350,17 +459,21 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256 ? @"High" : @"Balanced";
     if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
     if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"] ? @"On" : @"Off";
+    if ([key isEqualToString:@"aspect"]) {
+        NSString *m = [self aspectMode];
+        if ([m isEqualToString:@"16:9"]) return @"16:9";
+        if ([m isEqualToString:@"4:3"]) return @"4:3";
+        if ([m isEqualToString:@"stretch"]) return @"Stretch";
+        return @"Native";
+    }
     return @"Native";
 }
 - (void)settingChanged:(UISwitch *)sw {
     NSString *key = sw.accessibilityIdentifier; BOOL on = sw.on;
-    if ([key isEqualToString:@"fullscreen"]) {
-        [sw setOn:YES animated:YES]; // native fullscreen stays on, no black bars
-    }
-    else if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
+    if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
     else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
     else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
-    else if ([key isEqualToString:@"touch"]) [defs() setBool:!on forKey:@"GOW.touchHidden"];
+    else if ([key isEqualToString:@"touch"]) [self setTouchHidden:!on];
     else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
     else if ([key isEqualToString:@"framegen"]) [defs() setBool:on forKey:@"DK5.frameGeneration"];
@@ -370,6 +483,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (void)refreshValues:(UIView *)v {
     if ([v isKindOfClass:[UILabel class]] && v.tag == 100)
         ((UILabel *)v).text = [self valueText:v.accessibilityIdentifier];
+    if ([v isKindOfClass:[UIButton class]] && v.tag == 101)
+        [self refreshAspectButton:(UIButton *)v];
     for (UIView *s in v.subviews) [self refreshValues:s];
 }
 - (void)applySettings {
@@ -379,6 +494,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"DK5.textureCacheMB"]) [defs() setInteger:256 forKey:@"DK5.textureCacheMB"];
     if (![defs() objectForKey:@"DK5.anisotropy"]) [defs() setInteger:4 forKey:@"DK5.anisotropy"];
     if (![defs() objectForKey:@"GOW.fpsCounter"]) [defs() setBool:YES forKey:@"GOW.fpsCounter"];
+    if (![defs() objectForKey:@"GOW.aspectMode"]) [defs() setObject:@"native" forKey:@"GOW.aspectMode"];
+    [self writeAspectFile];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
     [self forceWidescreenKeys];
@@ -404,6 +521,260 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
 }
+// ---- Touch Layout editor (shell only, never launches the game) ----
+- (void)setTouchHidden:(BOOL)hidden {
+    [defs() setBool:hidden forKey:@"GOW.touchHidden"];
+    // DuoKit's own overlay switch. The enum is not documented in the
+    // closed framework; 0 = hidden, 1 = shown is the plain reading.
+    // The editor preview below always shows the controls either way,
+    // dimmed while hidden, so editing works in both states.
+    [defs() setInteger:(hidden ? 0 : 1) forKey:@"DK5.touchMode"];
+    [defs() synchronize];
+    [self syncTouchEditor];
+    for (UIView *x in self.view.subviews) [self refreshValues:x];
+}
+- (void)syncTouchEditor {
+    BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
+    self.touchShowSwitch.on = !hidden;
+    BOOL portrait = CGRectGetWidth(self.view.bounds) < CGRectGetHeight(self.view.bounds);
+    self.touchShowLabel.text = hidden ? (portrait ? @"Hidden in game" : @"Controls hidden in game")
+                                      : (portrait ? @"Show in game" : @"Show controls in game");
+    self.touchContainer.alpha = hidden ? 0.30 : 1.0;
+}
+- (UIView *)touchControl:(NSString *)name title:(NSString *)title size:(CGSize)size shape:(NSString *)shape {
+    UIView *c = [UIView new];
+    c.accessibilityIdentifier = name;
+    c.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
+    c.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55].CGColor;
+    c.layer.borderWidth = 1;
+    c.layer.cornerRadius = MIN(size.width, size.height) / 2;
+    c.frame = CGRectMake(0, 0, size.width, size.height);
+    if (shape) {
+        CAShapeLayer *s = [CAShapeLayer layer];
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        CGFloat w = size.width, h = size.height, cx = w / 2, cy = h / 2, r = MIN(w, h) * 0.24;
+        UIColor *color = [UIColor whiteColor];
+        if ([shape isEqualToString:@"triangle"]) {
+            color = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:1];
+            [path moveToPoint:CGPointMake(cx, cy - r)];
+            [path addLineToPoint:CGPointMake(cx + r, cy + r * 0.85)];
+            [path addLineToPoint:CGPointMake(cx - r, cy + r * 0.85)];
+            [path closePath];
+        } else if ([shape isEqualToString:@"circle"]) {
+            color = [UIColor colorWithRed:1 green:0.45 blue:0.45 alpha:1];
+            [path addArcWithCenter:CGPointMake(cx, cy) radius:r startAngle:0 endAngle:M_PI * 2 clockwise:YES];
+        } else if ([shape isEqualToString:@"square"]) {
+            color = [UIColor colorWithRed:1 green:0.62 blue:0.85 alpha:1];
+            [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.7)]];
+        } else if ([shape isEqualToString:@"cross"]) {
+            color = [UIColor colorWithRed:0.55 green:0.70 blue:1 alpha:1];
+            [path moveToPoint:CGPointMake(cx - r * 0.8, cy - r * 0.8)];
+            [path addLineToPoint:CGPointMake(cx + r * 0.8, cy + r * 0.8)];
+            [path moveToPoint:CGPointMake(cx + r * 0.8, cy - r * 0.8)];
+            [path addLineToPoint:CGPointMake(cx - r * 0.8, cy + r * 0.8)];
+        } else if ([shape isEqualToString:@"dpad"]) {
+            CGFloat a = w * 0.17, b = w * 0.42;
+            [path moveToPoint:CGPointMake(cx - a, cy - b)];
+            [path addLineToPoint:CGPointMake(cx + a, cy - b)];
+            [path addLineToPoint:CGPointMake(cx + a, cy - a)];
+            [path addLineToPoint:CGPointMake(cx + b, cy - a)];
+            [path addLineToPoint:CGPointMake(cx + b, cy + a)];
+            [path addLineToPoint:CGPointMake(cx + a, cy + a)];
+            [path addLineToPoint:CGPointMake(cx + a, cy + b)];
+            [path addLineToPoint:CGPointMake(cx - a, cy + b)];
+            [path addLineToPoint:CGPointMake(cx - a, cy + a)];
+            [path addLineToPoint:CGPointMake(cx - b, cy + a)];
+            [path addLineToPoint:CGPointMake(cx - b, cy - a)];
+            [path addLineToPoint:CGPointMake(cx - a, cy - a)];
+            [path closePath];
+            s.fillColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85].CGColor;
+        } else if ([shape isEqualToString:@"stick"]) {
+            [path addArcWithCenter:CGPointMake(cx, cy) radius:r * 1.15 startAngle:0 endAngle:M_PI * 2 clockwise:YES];
+            s.fillColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16].CGColor;
+        }
+        s.path = path.CGPath;
+        s.strokeColor = color.CGColor;
+        s.lineWidth = 2.5;
+        if (!s.fillColor) s.fillColor = [UIColor clearColor].CGColor;
+        [c.layer addSublayer:s];
+    }
+    if (title.length) {
+        UILabel *l = label(title, [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+        l.textAlignment = NSTextAlignmentCenter;
+        l.frame = c.bounds;
+        l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [c addSubview:l];
+    }
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragTouchControl:)];
+    [c addGestureRecognizer:pan];
+    [self.touchContainer addSubview:c];
+    [self.touchControls addObject:c];
+    return c;
+}
+- (NSDictionary *)touchDefaults {
+    // Normalized centers in the editor area. Portrait spreads the
+    // shoulder/face/select-start clusters wider so nothing overlaps.
+    BOOL portrait = CGRectGetWidth(self.view.bounds) < CGRectGetHeight(self.view.bounds);
+    if (portrait) return @{
+        @"L2": @[@0.11, @0.08], @"L1": @[@0.30, @0.08],
+        @"R1": @[@0.70, @0.08], @"R2": @[@0.89, @0.08],
+        @"dpad": @[@0.17, @0.34], @"lstick": @[@0.24, @0.72],
+        @"rstick": @[@0.76, @0.72],
+        @"triangle": @[@0.825, @0.30], @"square": @[@0.72, @0.44],
+        @"circle": @[@0.93, @0.44], @"cross": @[@0.825, @0.58],
+        @"select": @[@0.38, @0.90], @"start": @[@0.62, @0.90],
+    };
+    return @{
+        @"L2": @[@0.07, @0.10], @"L1": @[@0.17, @0.10],
+        @"R1": @[@0.83, @0.10], @"R2": @[@0.93, @0.10],
+        @"dpad": @[@0.13, @0.42], @"lstick": @[@0.27, @0.80],
+        @"rstick": @[@0.73, @0.80],
+        @"triangle": @[@0.88, @0.32], @"square": @[@0.79, @0.50],
+        @"circle": @[@0.97, @0.50], @"cross": @[@0.88, @0.68],
+        @"select": @[@0.44, @0.92], @"start": @[@0.56, @0.92],
+    };
+}
+- (void)buildTouchEditor {
+    self.touchControls = [NSMutableArray array];
+    UIView *ed = [UIView new];
+    ed.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.45];
+    ed.hidden = YES;
+    [self.view addSubview:ed];
+    self.touchEditor = ed;
+    self.touchContainer = [UIView new];
+    [ed addSubview:self.touchContainer];
+    [self touchControl:@"L2" title:@"L2" size:CGSizeMake(64, 36) shape:nil];
+    [self touchControl:@"L1" title:@"L1" size:CGSizeMake(64, 36) shape:nil];
+    [self touchControl:@"R1" title:@"R1" size:CGSizeMake(64, 36) shape:nil];
+    [self touchControl:@"R2" title:@"R2" size:CGSizeMake(64, 36) shape:nil];
+    [self touchControl:@"dpad" title:@"" size:CGSizeMake(112, 112) shape:@"dpad"];
+    [self touchControl:@"lstick" title:@"" size:CGSizeMake(104, 104) shape:@"stick"];
+    [self touchControl:@"rstick" title:@"" size:CGSizeMake(104, 104) shape:@"stick"];
+    [self touchControl:@"triangle" title:@"" size:CGSizeMake(58, 58) shape:@"triangle"];
+    [self touchControl:@"square" title:@"" size:CGSizeMake(58, 58) shape:@"square"];
+    [self touchControl:@"circle" title:@"" size:CGSizeMake(58, 58) shape:@"circle"];
+    [self touchControl:@"cross" title:@"" size:CGSizeMake(58, 58) shape:@"cross"];
+    [self touchControl:@"select" title:@"SELECT" size:CGSizeMake(78, 36) shape:nil];
+    [self touchControl:@"start" title:@"START" size:CGSizeMake(78, 36) shape:nil];
+
+    self.touchTopBar = [self panel];
+    self.touchBottomBar = [self panel];
+    self.touchTopBar.translatesAutoresizingMaskIntoConstraints = YES;
+    self.touchBottomBar.translatesAutoresizingMaskIntoConstraints = YES;
+    [ed addSubview:self.touchTopBar];
+    [ed addSubview:self.touchBottomBar];
+    UILabel *title = label(@"Touch Layout", serifFont(20), [UIColor whiteColor]);
+    UILabel *sub = label(@"Drag controls to move them. The game does not start here.",
+                         [UIFont systemFontOfSize:12], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
+    sub.adjustsFontSizeToFitWidth = YES; sub.minimumScaleFactor = 0.7; sub.tag = 77;
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.touchTopBar addSubview:title];
+    [self.touchTopBar addSubview:sub];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:self.touchTopBar.leadingAnchor constant:18],
+        [title.topAnchor constraintEqualToAnchor:self.touchTopBar.topAnchor constant:8],
+        [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [sub.trailingAnchor constraintLessThanOrEqualToAnchor:self.touchTopBar.trailingAnchor constant:-18],
+        [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2]]];
+
+    self.touchShowLabel = label(@"Show controls in game", [UIFont systemFontOfSize:14], [UIColor whiteColor]);
+    self.touchShowLabel.adjustsFontSizeToFitWidth = YES;
+    self.touchShowLabel.minimumScaleFactor = 0.7;
+    self.touchShowSwitch = [UISwitch new];
+    self.touchShowSwitch.onTintColor = redAccent();
+    [self.touchShowSwitch addTarget:self action:@selector(touchShowChanged:) forControlEvents:UIControlEventValueChanged];
+    UIButton *reset = [UIButton buttonWithType:UIButtonTypeCustom];
+    [reset setTitle:@"Reset" forState:UIControlStateNormal];
+    [reset setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    reset.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.10];
+    reset.layer.cornerRadius = 8;
+    [reset addTarget:self action:@selector(resetTouchLayout) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *done = [UIButton buttonWithType:UIButtonTypeCustom];
+    [done setTitle:@"Done" forState:UIControlStateNormal];
+    [done setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    done.titleLabel.font = serifFont(17);
+    done.backgroundColor = redAccent();
+    done.layer.cornerRadius = 8;
+    [done addTarget:self action:@selector(closeTouchEditor) forControlEvents:UIControlEventTouchUpInside];
+    for (UIView *x in @[self.touchShowLabel, self.touchShowSwitch, reset, done]) {
+        x.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.touchBottomBar addSubview:x];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [self.touchShowLabel.leadingAnchor constraintEqualToAnchor:self.touchBottomBar.leadingAnchor constant:18],
+        [self.touchShowLabel.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [self.touchShowSwitch.leadingAnchor constraintEqualToAnchor:self.touchShowLabel.trailingAnchor constant:12],
+        [self.touchShowSwitch.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [done.trailingAnchor constraintEqualToAnchor:self.touchBottomBar.trailingAnchor constant:-14],
+        [done.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [done.widthAnchor constraintEqualToConstant:92],
+        [done.heightAnchor constraintEqualToConstant:38],
+        [reset.trailingAnchor constraintEqualToAnchor:done.leadingAnchor constant:-10],
+        [reset.centerYAnchor constraintEqualToAnchor:self.touchBottomBar.centerYAnchor],
+        [reset.widthAnchor constraintEqualToConstant:76],
+        [reset.heightAnchor constraintEqualToConstant:38],
+        [self.touchShowSwitch.trailingAnchor constraintLessThanOrEqualToAnchor:reset.leadingAnchor constant:-12]]];
+    [self syncTouchEditor];
+}
+- (void)layoutTouchEditor {
+    if (!self.touchEditor) return;
+    CGRect b = self.view.bounds;
+    self.touchEditor.frame = b;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat margin = 14;
+    CGFloat topH = 58, bottomH = 56;
+    self.touchTopBar.frame = CGRectMake(margin, safe.top + 10, CGRectGetWidth(b) - margin * 2, topH);
+    self.touchBottomBar.frame = CGRectMake(margin, CGRectGetHeight(b) - safe.bottom - 10 - bottomH,
+                                           CGRectGetWidth(b) - margin * 2, bottomH);
+    CGFloat cy = CGRectGetMaxY(self.touchTopBar.frame) + 6;
+    CGFloat ch = CGRectGetMinY(self.touchBottomBar.frame) - 6 - cy;
+    self.touchContainer.frame = CGRectMake(0, cy, CGRectGetWidth(b), MAX(ch, 120));
+    UILabel *sub = [self.touchTopBar viewWithTag:77];
+    sub.text = CGRectGetWidth(b) < CGRectGetHeight(b)
+        ? @"Drag controls to move them."
+        : @"Drag controls to move them. The game does not start here.";
+    [self syncTouchEditor];
+    NSDictionary *defaults = [self touchDefaults];
+    for (UIView *c in self.touchControls) {
+        NSString *saved = [defs() stringForKey:[@"GOW.touchLayout." stringByAppendingString:c.accessibilityIdentifier]];
+        NSArray *xy = defaults[c.accessibilityIdentifier];
+        CGFloat nx = [xy[0] doubleValue], ny = [xy[1] doubleValue];
+        if (saved.length) {
+            NSArray *parts = [saved componentsSeparatedByString:@","];
+            if (parts.count == 2) { nx = [parts[0] doubleValue]; ny = [parts[1] doubleValue]; }
+        }
+        CGFloat cw = CGRectGetWidth(self.touchContainer.bounds);
+        CGFloat chh = CGRectGetHeight(self.touchContainer.bounds);
+        CGFloat x = MIN(MAX(nx * cw, CGRectGetWidth(c.frame) / 2), cw - CGRectGetWidth(c.frame) / 2);
+        CGFloat y = MIN(MAX(ny * chh, CGRectGetHeight(c.frame) / 2), chh - CGRectGetHeight(c.frame) / 2);
+        c.center = CGPointMake(x, y);
+    }
+}
+- (void)dragTouchControl:(UIPanGestureRecognizer *)pan {
+    UIView *c = pan.view;
+    CGPoint move = [pan translationInView:self.touchContainer];
+    CGFloat cw = CGRectGetWidth(self.touchContainer.bounds);
+    CGFloat ch = CGRectGetHeight(self.touchContainer.bounds);
+    CGFloat x = MIN(MAX(c.center.x + move.x, CGRectGetWidth(c.frame) / 2), cw - CGRectGetWidth(c.frame) / 2);
+    CGFloat y = MIN(MAX(c.center.y + move.y, CGRectGetHeight(c.frame) / 2), ch - CGRectGetHeight(c.frame) / 2);
+    c.center = CGPointMake(x, y);
+    [pan setTranslation:CGPointZero inView:self.touchContainer];
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        NSString *key = [@"GOW.touchLayout." stringByAppendingString:c.accessibilityIdentifier];
+        [defs() setObject:[NSString stringWithFormat:@"%.4f,%.4f", x / cw, y / ch] forKey:key];
+        [defs() synchronize];
+    }
+}
+- (void)touchShowChanged:(UISwitch *)sw { [self setTouchHidden:!sw.on]; }
+- (void)resetTouchLayout {
+    for (NSString *name in [self touchDefaults])
+        [defs() removeObjectForKey:[@"GOW.touchLayout." stringByAppendingString:name]];
+    [defs() synchronize];
+    [self layoutTouchEditor];
+}
+- (void)closeTouchEditor { self.touchEditor.hidden = YES; }
 @end
 
 // ---- FPS/RAM overlay in game ----
@@ -490,7 +861,6 @@ static void gow_post_finish_launch(id self, SEL cmd) {
     g_shellShown = YES; g_delegate = self; g_cmd = cmd;
     GowShellVC *vc = [GowShellVC new];
     vc.onContinue = ^{ handOver(YES); };
-    vc.onOpenDuoKit = ^{ handOver(NO); };
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
         if ([s isKindOfClass:[UIWindowScene class]]) scene = (UIWindowScene *)s;
