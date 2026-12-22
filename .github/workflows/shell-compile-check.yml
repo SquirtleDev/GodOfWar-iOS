@@ -1,6 +1,9 @@
 name: Shell compile check
 on:
   workflow_dispatch:
+  push:
+    branches: [phone-layout-v2]
+    paths: [shell/GowShell.mm, .github/workflows/shell-compile-check.yml]
 jobs:
   compile:
     runs-on: macos-26
