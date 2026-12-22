@@ -287,7 +287,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
                               action:@selector(continueTapped) primary:YES];
     UIButton *disc = [self rowButton:@"Add Disc" detail:@"ISO copied to Inbox" action:@selector(addDisc) primary:NO];
     UIButton *saves = [self rowButton:@"Saves" detail:@"Memory card + states" action:@selector(showSaves) primary:NO];
-    UIButton *touch = [self rowButton:@"Touch Layout" detail:@"PS2 buttons  •  edit" action:@selector(touchLayout) primary:NO];
+    UIButton *touch = [self rowButton:@"Touch Layout" detail:@"Phone layout  •  edit" action:@selector(touchLayout) primary:NO];
     for (UIButton *b in @[cont, disc, saves, touch]) [p addSubview:b];
     UILabel *ver = label(@"1.0", [UIFont systemFontOfSize:12], [[UIColor whiteColor] colorWithAlphaComponent:0.8]);
     UILabel *ctrl = label(@"Controller supported", [UIFont systemFontOfSize:12],
@@ -406,7 +406,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     NSArray *rows = @[
         @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
         @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
-        @[@"Finger look", @"fingerlook"],
+        @[@"Swipe evade", @"fingerlook"],
         @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
         @[@"Frame generation", @"framegen"], @[@"Aspect ratio", @"aspect"]];
     UIView *prev = title;
@@ -604,7 +604,28 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [defs() setBool:YES forKey:@"GOW.fingerLook"];
         [defs() setBool:YES forKey:@"GOW.crossPadV1"];
     }
-    // The shell draws its own full PS2 overlay in game (DuoKit's pad
+    // One-time: phone-friendly layout replaces the PS2-controller
+    // screen. Nine controls: floating move stick, ATK (hold = HVY),
+    // JUMP, BLOCK, EVADE (double-tap = DASH, swipe = roll), MAGIC
+    // (flick = change spell), GRAB (hold = USE), RAGE, MENU
+    // (tap = pause, hold = power-up). Icons inside the buttons,
+    // small PS2 glyph in the corner for QTE prompts.
+    // Old saved PS2-pad positions would strand the new controls, so
+    // clear them once; drag/slider changes persist after.
+    if (![defs() objectForKey:@"GOW.phoneLayoutV2"]) {
+        for (NSString *n in @[@"L2", @"L1", @"R1", @"R2", @"dpad", @"lstick",
+                              @"rstick", @"triangle", @"square", @"circle",
+                              @"cross", @"L3", @"R3", @"select", @"start",
+                              @"rage", @"evade", @"magicnext", @"block", @"magic",
+                              @"menu", @"action", @"jump", @"atk"])
+            [defs() removeObjectForKey:[@"GOW.touchLayout." stringByAppendingString:n]];
+        [defs() setDouble:0.60 forKey:@"GOW.controlOpacity"];
+        [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
+        [defs() setBool:NO forKey:@"GOW.touchHidden"];
+        [defs() setBool:YES forKey:@"GOW.fingerLook"]; // swipe evade on
+        [defs() setBool:YES forKey:@"GOW.phoneLayoutV2"];
+    }
+    // The shell draws its own overlay in game (DuoKit's pad
     // never showed on device), so DuoKit's pad stays hidden: enum
     // 0 = Auto, 1 = Always On, 2 = Hidden.
     [defs() setInteger:2 forKey:@"DK5.touchMode"];
@@ -680,7 +701,11 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (shape) {
         CAShapeLayer *s = [CAShapeLayer layer];
         UIBezierPath *path = [UIBezierPath bezierPath];
-        CGFloat w = size.width, h = size.height, cx = w / 2, cy = h / 2, r = MIN(w, h) * 0.24;
+        CGFloat w = size.width, h = size.height, cx = w / 2;
+        BOOL faceShape = [@[@"triangle", @"square", @"circle", @"cross"]
+            containsObject:shape];
+        CGFloat cy = faceShape ? h * 0.30 : h / 2;
+        CGFloat r = MIN(w, h) * (faceShape ? 0.13 : 0.24);
         UIColor *color = [UIColor whiteColor];
         if ([shape isEqualToString:@"triangle"]) {
             color = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:1];
@@ -763,7 +788,13 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (title.length) {
         UILabel *l = label(title, [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold], [UIColor whiteColor]);
         l.textAlignment = NSTextAlignmentCenter;
-        l.frame = c.bounds;
+        l.numberOfLines = 2;
+        l.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        // Face buttons: name below the small QTE glyph.
+        l.frame = shape && [@[@"triangle", @"square", @"circle", @"cross"]
+                      containsObject:shape]
+            ? CGRectMake(0, size.height * 0.42, size.width, size.height * 0.45)
+            : c.bounds;
         l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [c addSubview:l];
     }
@@ -786,16 +817,16 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 }
 - (NSDictionary *)touchDefaults {
     // Normalized centers of the full landscape frame (editor and
-    // in-game overlay share them), matching the screenshot layout.
-    // No right stick (finger-look swipe); L3/R3 pills present.
+    // in-game overlay share them). Nine phone controls, gestures
+    // carry the rest: ATK hold = triangle/HVY, GRAB hold = R2/USE,
+    // MAGIC flick = D-pad spell change, EVADE double-tap = R1/DASH,
+    // MENU hold = Start/power-up, swipe = evade roll.
     return @{
-        @"L2": @[@0.070, @0.195], @"L1": @[@0.165, @0.195],
-        @"R1": @[@0.845, @0.195], @"R2": @[@0.940, @0.195],
-        @"dpad": @[@0.130, @0.465], @"lstick": @[@0.270, @0.745],
-        @"L3": @[@0.160, @0.815], @"R3": @[@0.800, @0.815],
-        @"triangle": @[@0.885, @0.365], @"square": @[@0.815, @0.490],
-        @"circle": @[@0.955, @0.490], @"cross": @[@0.885, @0.615],
-        @"select": @[@0.440, @0.930], @"start": @[@0.545, @0.930],
+        @"block": @[@0.105, @0.300], @"magic": @[@0.215, @0.165],
+        @"rage": @[@0.500, @0.145], @"menu": @[@0.925, @0.135],
+        @"lstick": @[@0.170, @0.720],
+        @"action": @[@0.745, @0.460], @"evade": @[@0.655, @0.680],
+        @"jump": @[@0.755, @0.760], @"atk": @[@0.885, @0.700],
     };
 }
 - (void)buildTouchEditor {
@@ -807,22 +838,16 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     self.touchEditor = ed;
     self.touchContainer = [UIView new];
     [ed addSubview:self.touchContainer];
-    // Screenshot controls: L/R pills, cross D-pad, ring left stick,
-    // shape circles, L3/R3 pills, SELECT/START. No right stick.
-    [self touchControl:@"L2" title:@"L2" size:CGSizeMake(72, 34) shape:nil];
-    [self touchControl:@"L1" title:@"L1" size:CGSizeMake(72, 34) shape:nil];
-    [self touchControl:@"R1" title:@"R1" size:CGSizeMake(72, 34) shape:nil];
-    [self touchControl:@"R2" title:@"R2" size:CGSizeMake(72, 34) shape:nil];
-    [self touchControl:@"dpad" title:@"" size:CGSizeMake(116, 116) shape:@"dpad"];
-    [self touchControl:@"lstick" title:@"" size:CGSizeMake(104, 104) shape:@"stick"];
-    [self touchControl:@"triangle" title:@"" size:CGSizeMake(64, 64) shape:@"triangle"];
-    [self touchControl:@"square" title:@"" size:CGSizeMake(64, 64) shape:@"square"];
-    [self touchControl:@"circle" title:@"" size:CGSizeMake(64, 64) shape:@"circle"];
-    [self touchControl:@"cross" title:@"" size:CGSizeMake(64, 64) shape:@"cross"];
-    [self touchControl:@"L3" title:@"L3" size:CGSizeMake(52, 34) shape:nil];
-    [self touchControl:@"R3" title:@"R3" size:CGSizeMake(52, 34) shape:nil];
-    [self touchControl:@"select" title:@"SELECT" size:CGSizeMake(76, 34) shape:nil];
-    [self touchControl:@"start" title:@"START" size:CGSizeMake(76, 34) shape:nil];
+    // Phone controls: icon buttons, gesture hints in the title.
+    [self touchControl:@"block" title:@"BLOCK" size:CGSizeMake(72, 72) shape:nil];
+    [self touchControl:@"magic" title:@"MAGIC\nflick: spell" size:CGSizeMake(68, 68) shape:nil];
+    [self touchControl:@"rage" title:@"RAGE" size:CGSizeMake(60, 60) shape:nil];
+    [self touchControl:@"menu" title:@"MENU\nhold: power" size:CGSizeMake(56, 56) shape:nil];
+    [self touchControl:@"lstick" title:@"" size:CGSizeMake(120, 120) shape:@"stick"];
+    [self touchControl:@"action" title:@"GRAB\nhold: use" size:CGSizeMake(72, 72) shape:@"circle"];
+    [self touchControl:@"evade" title:@"EVADE\n2x: dash" size:CGSizeMake(72, 72) shape:nil];
+    [self touchControl:@"jump" title:@"JUMP" size:CGSizeMake(76, 76) shape:@"cross"];
+    [self touchControl:@"atk" title:@"ATK\nhold: heavy" size:CGSizeMake(96, 96) shape:@"square"];
     UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
         initWithTarget:self action:@selector(pinchTouchEditor:)];
     [ed addGestureRecognizer:pinch];
@@ -841,7 +866,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     self.touchBottomBar.layer.borderWidth = 1;
     self.touchBottomBar.userInteractionEnabled = NO;
     [ed addSubview:self.touchBottomBar];
-    UILabel *hint = label(@"Drag to move  •  pinch to resize",
+    UILabel *hint = label(@"Drag to move  •  pinch to resize  •  hold / double-tap / flick = second action",
                           [UIFont systemFontOfSize:13],
                           [[UIColor whiteColor] colorWithAlphaComponent:0.9]);
     hint.textAlignment = NSTextAlignmentCenter;
@@ -887,7 +912,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     reset.layer.cornerRadius = 9;
     [reset addTarget:self action:@selector(resetTouchLayout) forControlEvents:UIControlEventTouchUpInside];
     UIButton *pad = [UIButton buttonWithType:UIButtonTypeCustom];
-    [pad setTitle:@"PS2 pad" forState:UIControlStateNormal];
+    [pad setTitle:@"Controls" forState:UIControlStateNormal];
     [pad setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     pad.titleLabel.font = [UIFont systemFontOfSize:14];
     pad.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16];
@@ -1019,7 +1044,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (void)resetTouchLayout {
     for (NSString *name in [self touchDefaults])
         [defs() removeObjectForKey:[@"GOW.touchLayout." stringByAppendingString:name]];
-    [defs() setDouble:0.70 forKey:@"GOW.controlOpacity"];
+    [defs() setDouble:0.60 forKey:@"GOW.controlOpacity"];
     [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
     [defs() synchronize];
     [self layoutTouchEditor];
@@ -1110,7 +1135,8 @@ static void installHUD(void) {
 @property(nonatomic) CGPoint leftVector;   // -1..1
 @property(nonatomic) BOOL rightActive;    // right stick or finger look
 @property(nonatomic) CGPoint rightVector;  // -1..1
-- (BOOL)hitAtPoint:(CGPoint)pt; // control or finger-look zone?
+- (BOOL)hitAtPoint:(CGPoint)pt; // control, stick zone or evade-swipe zone?
+- (void)expirePulses; // clear timed evade / magic-cycle pulses
 @end
 
 @interface GowExtrasWindow : UIWindow
@@ -1130,6 +1156,8 @@ static void installHUD(void) {
 
 @implementation GowOverlayView {
     NSMutableArray *_touches; // dicts: touch, kind, name, start
+    int _magicIndex;          // MAGIC flick cycles D-pad directions
+    NSTimeInterval _lastEvadeTap; // EVADE double-tap = DASH
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -1147,21 +1175,20 @@ static void installHUD(void) {
 - (NSArray *)controls {
     double scale = gowControlSize();
     CGSize size = self.bounds.size;
+    // name, kind, bit, center x/y, w, h, label, gesture hint.
+    // Nine controls only; long-press / double-tap / flick carry
+    // the secondary actions, primary actions fire on touch-down
+    // so combos and parries never wait for a gesture decision.
     NSArray *defsList = @[
-        @[@"L2", @"button", @(1u << 8), @0.070, @0.195, @72, @34],
-        @[@"L1", @"button", @(1u << 10), @0.165, @0.195, @72, @34],
-        @[@"R1", @"button", @(1u << 11), @0.845, @0.195, @72, @34],
-        @[@"R2", @"button", @(1u << 9), @0.940, @0.195, @72, @34],
-        @[@"dpad", @"dpad", @0, @0.130, @0.465, @116, @116],
-        @[@"lstick", @"lstick", @0, @0.270, @0.745, @104, @104],
-        @[@"triangle", @"button", @(1u << 12), @0.885, @0.365, @64, @64],
-        @[@"square", @"button", @(1u << 15), @0.815, @0.490, @64, @64],
-        @[@"circle", @"button", @(1u << 13), @0.955, @0.490, @64, @64],
-        @[@"cross", @"button", @(1u << 14), @0.885, @0.615, @64, @64],
-        @[@"L3", @"button", @(1u << 1), @0.160, @0.815, @52, @34],
-        @[@"R3", @"button", @(1u << 2), @0.800, @0.815, @52, @34],
-        @[@"select", @"button", @(1u << 0), @0.440, @0.930, @76, @34],
-        @[@"start", @"button", @(1u << 3), @0.545, @0.930, @76, @34],
+        @[@"block", @"button", @(1u << 10), @0.105, @0.300, @72, @72, @"BLOCK", @""],
+        @[@"magic", @"magic", @(1u << 8), @0.215, @0.165, @68, @68, @"MAGIC", @"flick: spell"],
+        @[@"rage", @"button", @((1u << 1) | (1u << 2)), @0.500, @0.145, @60, @60, @"RAGE", @""],
+        @[@"menu", @"menu", @(1u << 0), @0.925, @0.135, @56, @56, @"MENU", @"hold: power"],
+        @[@"lstick", @"lstick", @0, @0.170, @0.720, @120, @120, @"", @""],
+        @[@"action", @"action", @(1u << 13), @0.745, @0.460, @72, @72, @"GRAB", @"hold: use"],
+        @[@"evade", @"evade", @0, @0.655, @0.680, @72, @72, @"EVADE", @"2x: dash"],
+        @[@"jump", @"button", @(1u << 14), @0.755, @0.760, @76, @76, @"JUMP", @""],
+        @[@"atk", @"atk", @(1u << 15), @0.885, @0.700, @96, @96, @"ATK", @"hold: heavy"],
     ];
     NSMutableArray *out = [NSMutableArray array];
     for (NSArray *d in defsList) {
@@ -1178,6 +1205,7 @@ static void installHUD(void) {
         CGFloat cx = MIN(MAX(nx * size.width, w / 2), size.width - w / 2);
         CGFloat cy = MIN(MAX(ny * size.height, h / 2), size.height - h / 2);
         [out addObject:@{@"name": d[0], @"kind": d[1], @"bit": d[2],
+                         @"label": d[7], @"hint": d[8],
                          @"rect": [NSValue valueWithCGRect:
                              CGRectMake(cx - w / 2, cy - h / 2, w, h)]}];
     }
@@ -1190,15 +1218,24 @@ static void installHUD(void) {
     return nil;
 }
 - (BOOL)lookZone:(CGPoint)pt {
-    // No right stick: finger-look swipe always drives the camera.
+    // Swipe = evade. God of War has a fixed camera; the right stick
+    // is evasion, so a flick in the empty middle/right is a roll in
+    // that direction, never a camera move. Controls win first.
+    if (![defs() boolForKey:@"GOW.fingerLook"]) return NO;
     CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
-    if (pt.y <= h * 0.12 || pt.y >= h * 0.92) return NO;
-    if (pt.x > w * 0.30 && pt.x < w * 0.72) return YES;
-    return pt.x >= w * 0.72 && pt.y > h * 0.70; // removed-stick zone (R3/face win via controlAtPoint)
+    if (pt.y <= h * 0.26) return NO; // top-edge buttons own that row
+    return pt.x > w * 0.42;
+}
+- (BOOL)stickZone:(CGPoint)pt {
+    // Floating move stick: the left thumb can land anywhere in the
+    // left/bottom area and the stick centers under it.
+    CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
+    return pt.x < w * 0.42 && pt.y > h * 0.30;
 }
 - (BOOL)hitAtPoint:(CGPoint)pt {
     if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
-    return [self controlAtPoint:pt] != nil || [self lookZone:pt];
+    return [self controlAtPoint:pt] != nil || [self lookZone:pt] ||
+           [self stickZone:pt];
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     // The overlay now lives as a subview of the game window itself
@@ -1216,7 +1253,8 @@ static void installHUD(void) {
         if ([t[@"kind"] isEqualToString:@"lstick"]) {
             la = YES; lv = [t[@"vector"] CGPointValue];
         } else if ([t[@"kind"] isEqualToString:@"rstick"] ||
-                   [t[@"kind"] isEqualToString:@"look"]) {
+                   [t[@"kind"] isEqualToString:@"look"] ||
+                   [t[@"kind"] isEqualToString:@"evade"]) {
             ra = YES; rv = [t[@"vector"] CGPointValue];
         }
     }
@@ -1224,6 +1262,52 @@ static void installHUD(void) {
     self.leftActive = la; self.leftVector = lv;
     self.rightActive = ra; self.rightVector = rv;
     [self setNeedsDisplay];
+}
+- (void)expirePulses {
+    // Per-frame gesture clock (called from the display-link tick):
+    // long-press second actions, MAGIC pending cast, pulse expiry.
+    // Primary actions already fired on touch-down; nothing here
+    // delays a combo, a parry or a QTE press.
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL changed = NO;
+    for (NSMutableDictionary *t in _touches) {
+        NSNumber *until = t[@"until"];
+        if (until && now > [until doubleValue]) {
+            t[@"bits"] = @0;
+            t[@"vector"] = [NSValue valueWithCGPoint:CGPointZero];
+            [t removeObjectForKey:@"until"];
+            changed = YES;
+            continue;
+        }
+        if (!t[@"touch"]) continue; // tap pulse, no finger anymore
+        double age = now - [t[@"startTime"] doubleValue];
+        NSString *kind = t[@"kind"];
+        if (![t[@"longFired"] boolValue] && age >= 0.32 &&
+            ([kind isEqualToString:@"atk"] ||
+             [kind isEqualToString:@"action"] ||
+             [kind isEqualToString:@"menu"])) {
+            // ATK hold = HVY/triangle (hold keeps the launcher),
+            // GRAB hold = USE/R2 (chests and doors are holds anyway),
+            // MENU hold = POWER/Start.
+            t[@"bits"] = [kind isEqualToString:@"atk"] ? @(1u << 12)
+                       : [kind isEqualToString:@"action"] ? @(1u << 9)
+                                                          : @(1u << 3);
+            t[@"longFired"] = @YES;
+            changed = YES;
+        }
+        if ([kind isEqualToString:@"magic"] &&
+            ![t[@"magicOn"] boolValue] && ![t[@"flicked"] boolValue] &&
+            age >= 0.14) {
+            // Held MAGIC casts (and keeps casting while held, e.g.
+            // Medusa gaze); a flick inside 0.14s changes spell
+            // instead and never casts.
+            t[@"bits"] = @(1u << 8);
+            t[@"magicOn"] = @YES;
+            changed = YES;
+        }
+    }
+    if (changed) [self recompute];
+    else [self setNeedsDisplay]; // long-press progress rings
 }
 - (void)updateTouch:(NSMutableDictionary *)t atPoint:(CGPoint)pt {
     NSString *kind = t[@"kind"];
@@ -1253,11 +1337,27 @@ static void installHUD(void) {
         if (len > 1) { dx /= len; dy /= len; }
         if (len < 0.12) { dx = 0; dy = 0; } // deadzone
         t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
+    } else if ([kind isEqualToString:@"magic"]) {
+        if ([t[@"magicOn"] boolValue] || [t[@"flicked"] boolValue]) return;
+        CGFloat dy = pt.y - [t[@"start"] CGPointValue].y;
+        if (fabs(dy) < 24) return;
+        // Flick up = next spell, down = previous (D-pad directions).
+        static const uint32_t dirs[4] = {1u << 4, 1u << 5, 1u << 6, 1u << 7};
+        _magicIndex += (dy < 0) ? 1 : 3;
+        t[@"bits"] = @(dirs[_magicIndex & 3]);
+        t[@"flicked"] = @YES;
+        t[@"until"] = @([NSDate timeIntervalSinceReferenceDate] + 0.18);
     } else if ([kind isEqualToString:@"look"]) {
+        // Evade flick: past 28pt, roll at full deflection in the
+        // swipe direction for 0.22s, once per touch.
+        if (t[@"until"]) return;
         CGPoint start = [t[@"start"] CGPointValue];
-        CGFloat dx = MAX(-1.0, MIN(1.0, (pt.x - start.x) / 90.0));
-        CGFloat dy = MAX(-1.0, MIN(1.0, (pt.y - start.y) / 90.0));
-        t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
+        CGFloat dx = pt.x - start.x, dy = pt.y - start.y;
+        CGFloat len = hypot(dx, dy);
+        if (len < 28) return;
+        t[@"vector"] = [NSValue valueWithCGPoint:
+            CGPointMake(dx / len, dy / len)];
+        t[@"until"] = @([NSDate timeIntervalSinceReferenceDate] + 0.22);
     }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1269,9 +1369,57 @@ static void installHUD(void) {
         t[@"bits"] = @0;
         t[@"vector"] = [NSValue valueWithCGPoint:CGPointZero];
         t[@"start"] = [NSValue valueWithCGPoint:pt];
-        if (c) {
+        t[@"startTime"] = @([NSDate timeIntervalSinceReferenceDate]);
+        if (c && [c[@"kind"] isEqualToString:@"evade"]) {
+            t[@"kind"] = @"evade"; t[@"name"] = c[@"name"];
+            t[@"rect"] = c[@"rect"];
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (now - _lastEvadeTap < 0.34) {
+                // Double-tap EVADE = DASH (R1 shoulder tackle):
+                // same movement family, first tap already rolled.
+                t[@"bits"] = @(1u << 11);
+                t[@"until"] = @(now + 0.18);
+            } else {
+                // Roll the way the move stick points, or back
+                // toward the camera when the stick is neutral.
+                CGPoint v = self.leftActive ? self.leftVector
+                                            : CGPointMake(0, 1);
+                if (hypot(v.x, v.y) < 0.30) v = CGPointMake(0, 1);
+                CGFloat len = hypot(v.x, v.y);
+                t[@"vector"] = [NSValue valueWithCGPoint:
+                    CGPointMake(v.x / len, v.y / len)];
+                t[@"until"] = @(now + 0.22);
+            }
+            _lastEvadeTap = now;
+        } else if (c && ([c[@"kind"] isEqualToString:@"atk"] ||
+                         [c[@"kind"] isEqualToString:@"action"])) {
+            // Primary fires now (Square / Circle); holding past
+            // 0.32s switches to HVY / USE in expirePulses.
+            t[@"kind"] = c[@"kind"]; t[@"name"] = c[@"name"];
+            t[@"rect"] = c[@"rect"]; t[@"bits"] = c[@"bit"];
+        } else if (c && ([c[@"kind"] isEqualToString:@"magic"] ||
+                         [c[@"kind"] isEqualToString:@"menu"])) {
+            // Pending: MAGIC casts at 0.14s or on release, flick
+            // changes spell; MENU tap = pause on release, hold =
+            // power-up. Neither is frame-critical.
             t[@"kind"] = c[@"kind"]; t[@"name"] = c[@"name"];
             t[@"rect"] = c[@"rect"];
+        } else if (c) {
+            t[@"kind"] = c[@"kind"]; t[@"name"] = c[@"name"];
+            t[@"rect"] = c[@"rect"];
+            [self updateTouch:t atPoint:pt];
+        } else if ([self stickZone:pt]) {
+            // Floating stick centers under the thumb.
+            NSDictionary *stick = nil;
+            for (NSDictionary *x in [self controls])
+                if ([x[@"name"] isEqualToString:@"lstick"]) stick = x;
+            CGRect base = stick ? [stick[@"rect"] CGRectValue]
+                                : CGRectMake(0, 0, 120, 120);
+            t[@"kind"] = @"lstick"; t[@"name"] = @"lstick";
+            t[@"rect"] = [NSValue valueWithCGRect:CGRectMake(
+                pt.x - CGRectGetWidth(base) / 2,
+                pt.y - CGRectGetHeight(base) / 2,
+                CGRectGetWidth(base), CGRectGetHeight(base))];
             [self updateTouch:t atPoint:pt];
         } else if ([self lookZone:pt]) {
             t[@"kind"] = @"look"; t[@"name"] = @"look";
@@ -1287,9 +1435,27 @@ static void installHUD(void) {
     [self recompute];
 }
 - (void)endTouches:(NSSet<UITouch *> *)touches {
+    [self endTouches:touches cancelled:NO];
+}
+- (void)endTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
     NSMutableArray *keep = [NSMutableArray array];
-    for (NSDictionary *t in _touches)
-        if (![touches containsObject:t[@"touch"]]) [keep addObject:t];
+    for (NSMutableDictionary *t in _touches) {
+        if (![touches containsObject:t[@"touch"]]) { [keep addObject:t]; continue; }
+        // Short MAGIC tap casts, short MENU tap pauses: pulse the
+        // bit briefly after release so the game sees a clean press.
+        BOOL tapPulse = !cancelled &&
+            (([t[@"kind"] isEqualToString:@"magic"] &&
+              ![t[@"magicOn"] boolValue] && ![t[@"flicked"] boolValue]) ||
+             ([t[@"kind"] isEqualToString:@"menu"] &&
+              ![t[@"longFired"] boolValue]));
+        if (tapPulse) {
+            t[@"bits"] = [t[@"kind"] isEqualToString:@"magic"]
+                ? @(1u << 8) : @(1u << 0);
+            t[@"until"] = @([NSDate timeIntervalSinceReferenceDate] + 0.14);
+            [t removeObjectForKey:@"touch"];
+            [keep addObject:t];
+        }
+    }
     [_touches setArray:keep];
     [self recompute];
 }
@@ -1297,13 +1463,18 @@ static void installHUD(void) {
     [self endTouches:touches];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self endTouches:touches];
+    [self endTouches:touches cancelled:YES];
 }
 - (BOOL)isHeld:(NSString *)name {
     for (NSDictionary *t in _touches)
         if ([t[@"name"] isEqualToString:name] &&
             ([t[@"bits"] unsignedIntValue] ||
              [t[@"kind"] isEqualToString:@"lstick"] ||
+             [t[@"kind"] isEqualToString:@"evade"] ||
+             [t[@"kind"] isEqualToString:@"atk"] ||
+             [t[@"kind"] isEqualToString:@"action"] ||
+             [t[@"kind"] isEqualToString:@"magic"] ||
+             [t[@"kind"] isEqualToString:@"menu"] ||
              [t[@"kind"] isEqualToString:@"rstick"])) return YES;
     return NO;
 }
@@ -1323,57 +1494,12 @@ static void installHUD(void) {
             ? [[UIColor whiteColor] colorWithAlphaComponent:MIN(fillA + 0.20, 0.85)]
             : [[UIColor blackColor] colorWithAlphaComponent:fillA];
         UIColor *line = [[UIColor whiteColor] colorWithAlphaComponent:lineA];
-        if ([kind isEqualToString:@"dpad"]) {
-            // Screenshot cross D-pad: one plus shape, black fill,
-            // thin white outline, white triangle arrows; the held
-            // arm lightens. Input bits unchanged (diagonals work).
-            CGFloat w = CGRectGetWidth(r), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
-            CGFloat a = w * 0.17, b = w / 2;
-            CGPoint pts[12] = {{-a, -b}, {a, -b}, {a, -a}, {b, -a},
-                               {b, a}, {a, a}, {a, b}, {-a, b},
-                               {-a, a}, {-b, a}, {-b, -a}, {-a, -a}};
-            UIBezierPath *cross = [UIBezierPath bezierPath];
-            for (int i = 0; i < 12; i++) {
-                CGPoint pt = CGPointMake(cx + pts[i].x, cy + pts[i].y);
-                if (i == 0) [cross moveToPoint:pt]; else [cross addLineToPoint:pt];
-            }
-            [cross closePath];
-            [[[UIColor blackColor] colorWithAlphaComponent:fillA] setFill];
-            [cross fill];
-            uint32_t bits = 0;
-            for (NSDictionary *t in _touches)
-                if ([t[@"kind"] isEqualToString:@"dpad"])
-                    bits |= [t[@"bits"] unsignedIntValue];
-            uint32_t dirBits[4] = {1u << 4, 1u << 5, 1u << 6, 1u << 7};
-            for (int dir = 0; dir < 4; dir++) {
-                CGFloat dx = (dir == 1) ? 1 : (dir == 3) ? -1 : 0;
-                CGFloat dy = (dir == 2) ? 1 : (dir == 0) ? -1 : 0;
-                if (bits & dirBits[dir]) {
-                    CGRect arm = (dx == 0)
-                        ? CGRectMake(cx - a, dy < 0 ? cy - b : cy, a * 2, b)
-                        : CGRectMake(dx < 0 ? cx - b : cx, cy - a, b, a * 2);
-                    CGContextSaveGState(ctx);
-                    [cross addClip];
-                    [[[UIColor whiteColor] colorWithAlphaComponent:0.35] setFill];
-                    UIRectFill(arm);
-                    CGContextRestoreGState(ctx);
-                }
-                CGFloat px = cx + dx * b * 0.70, py = cy + dy * b * 0.70;
-                CGFloat t = w * 0.070;
-                UIBezierPath *tri = [UIBezierPath bezierPath];
-                [tri moveToPoint:CGPointMake(px + dx * t, py + dy * t)];
-                [tri addLineToPoint:CGPointMake(px - dy * t - dx * t * 0.6,
-                                                py + dx * t - dy * t * 0.6)];
-                [tri addLineToPoint:CGPointMake(px + dy * t - dx * t * 0.6,
-                                                py - dx * t - dy * t * 0.6)];
-                [tri closePath];
-                [[[UIColor whiteColor] colorWithAlphaComponent:lineA] setFill];
-                [tri fill];
-            }
-            [line setStroke]; cross.lineWidth = 1; [cross stroke];
-            continue;
-        }
         if ([kind isEqualToString:@"lstick"] || [kind isEqualToString:@"rstick"]) {
+            // While a floating-stick touch is down, draw the stick
+            // where the thumb landed, not at the editor default.
+            for (NSDictionary *t in _touches)
+                if ([t[@"kind"] isEqualToString:@"lstick"])
+                    r = [t[@"rect"] CGRectValue];
             // Screenshot ring stick: outer ring, inner ring, dark
             // center knob ring that follows the finger.
             CGFloat w = CGRectGetWidth(r), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
@@ -1394,57 +1520,192 @@ static void installHUD(void) {
             [kp fill]; [line setStroke]; kp.lineWidth = 1; [kp stroke];
             continue;
         }
-        // Buttons: face shapes are circles with PS2 glyphs, the rest pills.
-        BOOL face = [@[@"triangle", @"square", @"circle", @"cross"]
-            containsObject:name];
-        UIBezierPath *path = face
-            ? [UIBezierPath bezierPathWithOvalInRect:r]
-            : [UIBezierPath bezierPathWithRoundedRect:r
-                cornerRadius:CGRectGetHeight(r) / 2];
-        [fill setFill]; [path fill];
-        [line setStroke]; path.lineWidth = 1; [path stroke];
-        if (face) {
-            CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
-            CGFloat gr = CGRectGetWidth(r) * 0.22;
-            UIBezierPath *glyph = [UIBezierPath bezierPath];
-            UIColor *color = [UIColor whiteColor];
-            if ([name isEqualToString:@"triangle"]) {
-                color = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:lineA];
-                [glyph moveToPoint:CGPointMake(cx, cy - gr)];
-                [glyph addLineToPoint:CGPointMake(cx + gr, cy + gr * 0.85)];
-                [glyph addLineToPoint:CGPointMake(cx - gr, cy + gr * 0.85)];
-                [glyph closePath];
-            } else if ([name isEqualToString:@"circle"]) {
-                color = [UIColor colorWithRed:1 green:0.45 blue:0.45 alpha:lineA];
-                [glyph addArcWithCenter:CGPointMake(cx, cy) radius:gr
-                    startAngle:0 endAngle:M_PI * 2 clockwise:YES];
-            } else if ([name isEqualToString:@"square"]) {
-                color = [UIColor colorWithRed:1 green:0.62 blue:0.85 alpha:lineA];
-                [glyph appendPath:[UIBezierPath bezierPathWithRect:
-                    CGRectMake(cx - gr * 0.85, cy - gr * 0.85, gr * 1.7, gr * 1.7)]];
-            } else {
-                color = [UIColor colorWithRed:0.55 green:0.70 blue:1 alpha:lineA];
-                [glyph moveToPoint:CGPointMake(cx - gr * 0.8, cy - gr * 0.8)];
-                [glyph addLineToPoint:CGPointMake(cx + gr * 0.8, cy + gr * 0.8)];
-                [glyph moveToPoint:CGPointMake(cx + gr * 0.8, cy - gr * 0.8)];
-                [glyph addLineToPoint:CGPointMake(cx - gr * 0.8, cy + gr * 0.8)];
-            }
-            [color setStroke]; glyph.lineWidth = 2.5; [glyph stroke];
-        } else {
-            NSString *title = [name uppercaseString];
-            UIFont *font = [UIFont systemFontOfSize:
-                ([title length] > 2 ? 11 : 13) * gowControlSize()
-                weight:UIFontWeightSemibold];
-            NSDictionary *attrs = @{
-                NSFontAttributeName: font,
-                NSForegroundColorAttributeName:
-                    [[UIColor whiteColor] colorWithAlphaComponent:lineA]};
-            CGSize ts = [title sizeWithAttributes:attrs];
-            [title drawAtPoint:CGPointMake(CGRectGetMidX(r) - ts.width / 2,
-                                           CGRectGetMidY(r) - ts.height / 2)
-                withAttributes:attrs];
+        // Icon buttons: dark glass, bronze rim, drawn icon inside,
+        // name under it, gesture hint tiny at the bottom, PS2 glyph
+        // small in the top-right corner for QTE prompts. Colour by
+        // kind, like phone action games: red attack/rage, blue
+        // magic, jade movement, gold block/action.
+        CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+        CGFloat rad = CGRectGetWidth(r) / 2;
+        UIColor *accent = [UIColor whiteColor];
+        if ([name isEqualToString:@"atk"] || [name isEqualToString:@"rage"])
+            accent = [UIColor colorWithRed:1 green:0.32 blue:0.22 alpha:1];
+        else if ([name isEqualToString:@"magic"])
+            accent = [UIColor colorWithRed:0.35 green:0.65 blue:1 alpha:1];
+        else if ([name isEqualToString:@"jump"] || [name isEqualToString:@"evade"])
+            accent = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:1];
+        else if ([name isEqualToString:@"block"] || [name isEqualToString:@"action"])
+            accent = [UIColor colorWithRed:1 green:0.78 blue:0.35 alpha:1];
+        UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:r];
+        [[[UIColor blackColor] colorWithAlphaComponent:fillA] setFill];
+        [path fill];
+        if (held) {
+            [[accent colorWithAlphaComponent:0.35] setFill];
+            [path fill];
         }
-        (void)ctx;
+        UIColor *bronze = [UIColor colorWithRed:0.78 green:0.58 blue:0.32
+                                          alpha:lineA];
+        [bronze setStroke]; path.lineWidth = held ? 2.5 : 1.5; [path stroke];
+        UIBezierPath *inner = [UIBezierPath bezierPathWithOvalInRect:
+            CGRectInset(r, rad * 0.16, rad * 0.16)];
+        [[accent colorWithAlphaComponent:lineA * 0.45] setStroke];
+        inner.lineWidth = 1; [inner stroke];
+        // Long-press progress ring: fills while the second action
+        // charges, so hold gestures are visible, never a surprise.
+        for (NSDictionary *tt in _touches) {
+            if (![tt[@"name"] isEqualToString:name] || !tt[@"touch"]) continue;
+            double limit = [name isEqualToString:@"magic"] ? 0.14 : 0.32;
+            double age = [NSDate timeIntervalSinceReferenceDate] -
+                         [tt[@"startTime"] doubleValue];
+            if (age <= 0.03 || [tt[@"longFired"] boolValue]) continue;
+            CGFloat frac = MIN(1.0, age / limit);
+            UIBezierPath *arc = [UIBezierPath bezierPath];
+            [arc addArcWithCenter:CGPointMake(cx, cy) radius:rad - 3
+                startAngle:-M_PI / 2
+                  endAngle:-M_PI / 2 + frac * M_PI * 2 clockwise:YES];
+            [[accent colorWithAlphaComponent:lineA] setStroke];
+            arc.lineWidth = 3; [arc stroke];
+        }
+        // Icon, centered a little above middle; name below it.
+        CGFloat iy = cy - rad * 0.28, s = rad * 0.42;
+        UIColor *ink = [[UIColor whiteColor] colorWithAlphaComponent:lineA];
+        UIBezierPath *icon = [UIBezierPath bezierPath];
+        if ([name isEqualToString:@"atk"]) {
+            // Crossed chained blades.
+            [icon moveToPoint:CGPointMake(cx - s, iy + s * 0.8)];
+            [icon addLineToPoint:CGPointMake(cx + s * 0.55, iy - s * 0.55)];
+            [icon addLineToPoint:CGPointMake(cx + s, iy - s)];
+            [icon addLineToPoint:CGPointMake(cx + s * 0.25, iy - s * 0.15)];
+            [icon moveToPoint:CGPointMake(cx + s, iy + s * 0.8)];
+            [icon addLineToPoint:CGPointMake(cx - s * 0.55, iy - s * 0.55)];
+            [icon addLineToPoint:CGPointMake(cx - s, iy - s)];
+            [icon addLineToPoint:CGPointMake(cx - s * 0.25, iy - s * 0.15)];
+        } else if ([name isEqualToString:@"jump"]) {
+            for (int k = 0; k < 2; k++) {
+                CGFloat yy = iy + s * (0.55 - k * 0.75);
+                [icon moveToPoint:CGPointMake(cx - s * 0.8, yy)];
+                [icon addLineToPoint:CGPointMake(cx, yy - s * 0.65)];
+                [icon addLineToPoint:CGPointMake(cx + s * 0.8, yy)];
+            }
+        } else if ([name isEqualToString:@"block"]) {
+            [icon moveToPoint:CGPointMake(cx, iy - s)];
+            [icon addLineToPoint:CGPointMake(cx + s * 0.85, iy - s * 0.55)];
+            [icon addCurveToPoint:CGPointMake(cx, iy + s)
+                controlPoint1:CGPointMake(cx + s * 0.85, iy + s * 0.35)
+                controlPoint2:CGPointMake(cx + s * 0.45, iy + s * 0.8)];
+            [icon addCurveToPoint:CGPointMake(cx - s * 0.85, iy - s * 0.55)
+                controlPoint1:CGPointMake(cx - s * 0.45, iy + s * 0.8)
+                controlPoint2:CGPointMake(cx - s * 0.85, iy + s * 0.35)];
+            [icon closePath];
+            [icon moveToPoint:CGPointMake(cx, iy - s * 0.6)];
+            [icon addLineToPoint:CGPointMake(cx, iy + s * 0.55)];
+        } else if ([name isEqualToString:@"evade"]) {
+            [icon addArcWithCenter:CGPointMake(cx, iy) radius:s * 0.85
+                startAngle:M_PI * 0.15 endAngle:M_PI * 1.55 clockwise:YES];
+            CGFloat ax = cx + s * 0.85, ay = iy + s * 0.28;
+            [icon moveToPoint:CGPointMake(ax, ay)];
+            [icon addLineToPoint:CGPointMake(ax - s * 0.55, ay - s * 0.1)];
+            [icon moveToPoint:CGPointMake(ax, ay)];
+            [icon addLineToPoint:CGPointMake(ax - s * 0.12, ay + s * 0.55)];
+        } else if ([name isEqualToString:@"magic"]) {
+            // Flame orb with flick chevrons on both sides.
+            [icon moveToPoint:CGPointMake(cx, iy - s)];
+            [icon addCurveToPoint:CGPointMake(cx + s * 0.65, iy + s * 0.45)
+                controlPoint1:CGPointMake(cx + s * 0.75, iy - s * 0.25)
+                controlPoint2:CGPointMake(cx + s * 0.8, iy + s * 0.15)];
+            [icon addCurveToPoint:CGPointMake(cx - s * 0.65, iy + s * 0.45)
+                controlPoint1:CGPointMake(cx + s * 0.3, iy + s * 0.95)
+                controlPoint2:CGPointMake(cx - s * 0.3, iy + s * 0.95)];
+            [icon addCurveToPoint:CGPointMake(cx, iy - s)
+                controlPoint1:CGPointMake(cx - s * 0.8, iy + s * 0.15)
+                controlPoint2:CGPointMake(cx - s * 0.35, iy - s * 0.35)];
+            for (int side = -1; side <= 1; side += 2) {
+                CGFloat gx = cx + side * s * 1.25;
+                [icon moveToPoint:CGPointMake(gx - side * s * 0.22, iy - s * 0.35)];
+                [icon addLineToPoint:CGPointMake(gx + side * s * 0.22, iy)];
+                [icon addLineToPoint:CGPointMake(gx - side * s * 0.22, iy + s * 0.35)];
+            }
+        } else if ([name isEqualToString:@"action"]) {
+            // Chain hook: grab / use.
+            [icon addArcWithCenter:CGPointMake(cx, iy - s * 0.45)
+                radius:s * 0.38 startAngle:0 endAngle:M_PI * 2 clockwise:YES];
+            [icon moveToPoint:CGPointMake(cx, iy - s * 0.07)];
+            [icon addLineToPoint:CGPointMake(cx, iy + s * 0.45)];
+            [icon addArcWithCenter:CGPointMake(cx + s * 0.32, iy + s * 0.45)
+                radius:s * 0.32 startAngle:M_PI endAngle:M_PI * 0.15
+                clockwise:NO];
+        } else if ([name isEqualToString:@"menu"]) {
+            [icon moveToPoint:CGPointMake(cx - s * 0.38, iy - s * 0.8)];
+            [icon addLineToPoint:CGPointMake(cx - s * 0.38, iy + s * 0.8)];
+            [icon moveToPoint:CGPointMake(cx + s * 0.38, iy - s * 0.8)];
+            [icon addLineToPoint:CGPointMake(cx + s * 0.38, iy + s * 0.8)];
+            icon.lineWidth = 5;
+        }
+        if ([name isEqualToString:@"rage"]) {
+            NSString *omega = @"\u03A9";
+            UIFont *of = [UIFont systemFontOfSize:rad * 0.95
+                                           weight:UIFontWeightBold];
+            NSDictionary *oa = @{NSFontAttributeName: of,
+                NSForegroundColorAttributeName:
+                    [accent colorWithAlphaComponent:lineA]};
+            CGSize os = [omega sizeWithAttributes:oa];
+            [omega drawAtPoint:CGPointMake(cx - os.width / 2, iy - os.height / 2)
+                withAttributes:oa];
+        } else {
+            [ink setStroke];
+            if (![name isEqualToString:@"menu"]) icon.lineWidth = 2.5;
+            icon.lineCapStyle = kCGLineCapRound;
+            icon.lineJoinStyle = kCGLineJoinRound;
+            [icon stroke];
+        }
+        NSString *label = c[@"label"] ?: @"";
+        UIFont *font = [UIFont systemFontOfSize:
+            MAX(10, rad * 0.34) * gowControlSize() weight:UIFontWeightBold];
+        NSDictionary *attrs = @{NSFontAttributeName: font,
+            NSForegroundColorAttributeName: ink};
+        CGSize ts = [label sizeWithAttributes:attrs];
+        [label drawAtPoint:CGPointMake(cx - ts.width / 2, cy + rad * 0.20)
+            withAttributes:attrs];
+        NSString *hint = c[@"hint"] ?: @"";
+        if (hint.length) {
+            UIFont *hf = [UIFont systemFontOfSize:
+                MAX(8, rad * 0.24) * gowControlSize()
+                weight:UIFontWeightSemibold];
+            NSDictionary *ha = @{NSFontAttributeName: hf,
+                NSForegroundColorAttributeName:
+                    [accent colorWithAlphaComponent:lineA * 0.9]};
+            CGSize hs = [hint sizeWithAttributes:ha];
+            [hint drawAtPoint:CGPointMake(cx - hs.width / 2,
+                                           cy + rad * 0.50)
+                withAttributes:ha];
+        }
+        // PS2 glyph, small in the corner, for QTE prompts.
+        NSString *glyphName = [name isEqualToString:@"atk"] ? @"square"
+            : [name isEqualToString:@"action"] ? @"circle"
+            : [name isEqualToString:@"jump"] ? @"cross" : nil;
+        if (glyphName) {
+            CGFloat gx = cx + rad * 0.62, gy = cy - rad * 0.62, gr = rad * 0.16;
+            UIBezierPath *g = [UIBezierPath bezierPath];
+            UIColor *gc = [glyphName isEqualToString:@"square"]
+                ? [UIColor colorWithRed:1 green:0.62 blue:0.85 alpha:lineA]
+                : [glyphName isEqualToString:@"circle"]
+                ? [UIColor colorWithRed:1 green:0.45 blue:0.45 alpha:lineA]
+                : [UIColor colorWithRed:0.55 green:0.70 blue:1 alpha:lineA];
+            if ([glyphName isEqualToString:@"square"])
+                [g appendPath:[UIBezierPath bezierPathWithRect:
+                    CGRectMake(gx - gr, gy - gr, gr * 2, gr * 2)]];
+            else if ([glyphName isEqualToString:@"circle"])
+                [g addArcWithCenter:CGPointMake(gx, gy) radius:gr
+                    startAngle:0 endAngle:M_PI * 2 clockwise:YES];
+            else {
+                [g moveToPoint:CGPointMake(gx - gr, gy - gr)];
+                [g addLineToPoint:CGPointMake(gx + gr, gy + gr)];
+                [g moveToPoint:CGPointMake(gx + gr, gy - gr)];
+                [g addLineToPoint:CGPointMake(gx - gr, gy + gr)];
+            }
+            [gc setStroke]; g.lineWidth = 2; [g stroke];
+        }
+        (void)ctx; (void)fill; (void)line;
     }
 }
 @end
@@ -1587,6 +1848,7 @@ static void installHUD(void) {
     // publish held bits every frame so nothing can drop them.
     __atomic_store_n(buttonsPtr(), hidden ? 0 : self.overlay.heldBits,
                      __ATOMIC_RELAXED);
+    [self.overlay expirePulses];
     BOOL la = !hidden && self.overlay.leftActive;
     BOOL ra = !hidden && self.overlay.rightActive;
     [self writeStick:leftStickPtr() vector:self.overlay.leftVector

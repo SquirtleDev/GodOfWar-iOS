@@ -1,0 +1,20 @@
+name: Shell compile check
+on:
+  workflow_dispatch:
+  push:
+    branches: [phone-layout-v2]
+    paths: [shell/GowShell.mm, .github/workflows/shell-compile-check.yml]
+jobs:
+  compile:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile GowShell.mm for iOS arm64 (syntax + codegen, no link)
+        run: |
+          xcodebuild -version | head -1
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang++ -std=c++17 -fobjc-arc -fblocks \
+            -target arm64-apple-ios17.0 -isysroot "$SDK" \
+            -Wno-deprecated-declarations \
+            -c shell/GowShell.mm -o /tmp/GowShell.o
+          ls -lh /tmp/GowShell.o
