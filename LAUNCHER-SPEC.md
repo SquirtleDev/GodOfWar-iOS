@@ -214,3 +214,28 @@ and its pad views hidden 4x/sec so it cannot double up or block
 touches. One-time `GOW.ownOverlayV1` migration resets
 `GOW.touchHidden` to shown so a stale hidden state cannot leave
 gameplay with no controls; the switch can hide them again after.
+
+## Screenshot cross-pad style, no right stick (2026-12-21 late)
+
+User: "go back to this for controls" (screenshot) + "Remove right
+stick, L3 R3 present." Editor and in-game own overlay now match the
+screenshot: single top bar (`< Touch Layout`, Opacity 70% and Size
+100% label/value/slider groups with red/white tracks, Reset, PS2
+pad, red Done), L2/L1/R1/R2 pills, one cross D-pad (black plus,
+thin white outline, white triangle arrows, held arm lightens),
+ring left stick (outer ring, inner ring, dark knob ring following
+the finger), triangle/square/circle/cross circles in a diamond
+(selected control gets the red ring, cross by default), hint pill
+"Drag to move • pinch to resize" above SELECT/START pills, pinch
+actually resizes. No right stick anywhere: finger-look swipe
+always drives the camera (middle + removed-stick zone; controls
+win touches). L3/R3 pills present below-left/right (rage = hold
+both). PS2 pad button toggles show/hide (dims while hidden);
+launcher Touch controls switch still works. Editor positions are
+full-frame normalized, identical to the overlay, so editor matches
+gameplay. One-time `GOW.crossPadV1` migration clears saved
+positions and restores Opacity 70% / Size 100% / shown / finger
+look; Reset does the same. Own-overlay NFSDUO04 input unchanged
+(buttons 0x08, sticks 0x0C/0x18, DuoKit pad pinned hidden).
+Preview: your_files/gow-ui6-crosspad-no-rstick.png. Not CI/device
+verified until rerun + install.
