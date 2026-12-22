@@ -24,6 +24,8 @@ extern "C" unsigned char DuoKitHookTable[64];
 extern const char *kFontB64; // defined at end of file (Noto Serif SemiBold subset, OFL)
 
 static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x14); }
+static uint32_t *buttonsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x08); }
+static uint32_t *rightStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x18); }
 static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
 
 static UIFont *serifFont(CGFloat size) {
@@ -329,6 +331,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     NSArray *rows = @[
         @[@"Resolution", @"resolution"], @[@"Frame cap", @"framecap"],
         @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
+        @[@"Finger look", @"fingerlook"],
         @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
         @[@"Frame generation", @"framegen"], @[@"Aspect ratio", @"aspect"]];
     UIView *prev = title;
@@ -362,7 +365,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             [self.valueConstraints addObject:vc];
             [NSLayoutConstraint activateConstraints:@[
                 [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
-                [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:6],
+                [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:4],
                 vc,
                 [sel.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
                 [sel.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
@@ -370,7 +373,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
                 [name.trailingAnchor constraintLessThanOrEqualToAnchor:sel.leadingAnchor constant:-10],
                 [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
                 [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
-                [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:5],
+                [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
                 [line.heightAnchor constraintEqualToConstant:1]]];
             [self refreshAspectButton:sel];
             prev = line;
@@ -386,7 +389,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         for (UIView *x in @[name, value, sw, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
         [NSLayoutConstraint activateConstraints:@[
             [name.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
-            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 10 : 6)],
+            [name.topAnchor constraintEqualToAnchor:prev.bottomAnchor constant:(prev == title ? 8 : 4)],
             [sw.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
             [sw.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
             [self valueConstraintFor:value panel:p],
@@ -395,7 +398,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             [name.trailingAnchor constraintLessThanOrEqualToAnchor:value.leadingAnchor constant:-10],
             [line.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:22],
             [line.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-22],
-            [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:5],
+            [line.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
             [line.heightAnchor constraintEqualToConstant:1]]];
         prev = line;
     }
@@ -443,6 +446,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] != 30;
     if ([key isEqualToString:@"fps"]) return [defs() boolForKey:@"GOW.fpsCounter"];
     if ([key isEqualToString:@"touch"]) return ![defs() boolForKey:@"GOW.touchHidden"];
+    if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"];
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
     if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
     if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"];
@@ -456,6 +460,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"framecap"]) return [defs() integerForKey:@"DK5.frameRate"] == 30 ? @"30 FPS" : @"60 FPS";
     if ([key isEqualToString:@"fps"]) return [defs() boolForKey:@"GOW.fpsCounter"] ? @"On" : @"Off";
     if ([key isEqualToString:@"touch"]) return [defs() boolForKey:@"GOW.touchHidden"] ? @"Hidden" : @"Overlay  •  70%";
+    if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"] ? @"Swipe" : @"Off";
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256 ? @"High" : @"Balanced";
     if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
     if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"] ? @"On" : @"Off";
@@ -474,6 +479,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
     else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
     else if ([key isEqualToString:@"touch"]) [self setTouchHidden:!on];
+    else if ([key isEqualToString:@"fingerlook"]) [defs() setBool:on forKey:@"GOW.fingerLook"];
     else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
     else if ([key isEqualToString:@"framegen"]) [defs() setBool:on forKey:@"DK5.frameGeneration"];
@@ -495,6 +501,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"DK5.anisotropy"]) [defs() setInteger:4 forKey:@"DK5.anisotropy"];
     if (![defs() objectForKey:@"GOW.fpsCounter"]) [defs() setBool:YES forKey:@"GOW.fpsCounter"];
     if (![defs() objectForKey:@"GOW.aspectMode"]) [defs() setObject:@"native" forKey:@"GOW.aspectMode"];
+    if (![defs() objectForKey:@"GOW.fingerLook"]) [defs() setBool:YES forKey:@"GOW.fingerLook"];
     [self writeAspectFile];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
@@ -573,26 +580,49 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             [path moveToPoint:CGPointMake(cx + r * 0.8, cy - r * 0.8)];
             [path addLineToPoint:CGPointMake(cx - r * 0.8, cy + r * 0.8)];
         } else if ([shape isEqualToString:@"dpad"]) {
-            CGFloat a = w * 0.17, b = w * 0.42;
-            [path moveToPoint:CGPointMake(cx - a, cy - b)];
-            [path addLineToPoint:CGPointMake(cx + a, cy - b)];
-            [path addLineToPoint:CGPointMake(cx + a, cy - a)];
-            [path addLineToPoint:CGPointMake(cx + b, cy - a)];
-            [path addLineToPoint:CGPointMake(cx + b, cy + a)];
-            [path addLineToPoint:CGPointMake(cx + a, cy + a)];
-            [path addLineToPoint:CGPointMake(cx + a, cy + b)];
-            [path addLineToPoint:CGPointMake(cx - a, cy + b)];
-            [path addLineToPoint:CGPointMake(cx - a, cy + a)];
-            [path addLineToPoint:CGPointMake(cx - b, cy + a)];
-            [path addLineToPoint:CGPointMake(cx - b, cy - a)];
-            [path addLineToPoint:CGPointMake(cx - a, cy - a)];
-            [path closePath];
-            s.fillColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85].CGColor;
+            // Circled DualShock 2 D-pad: dark circular base, four
+            // separate grey directional pieces with gaps between them,
+            // angled inner corners and the center dip. No white plus.
+            c.backgroundColor = [UIColor clearColor];
+            c.layer.borderWidth = 0;
+            CAShapeLayer *base = [CAShapeLayer layer];
+            base.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(c.bounds, 1, 1)].CGPath;
+            base.fillColor = [[UIColor blackColor] colorWithAlphaComponent:0.55].CGColor;
+            base.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+            base.lineWidth = 1;
+            [c.layer addSublayer:base];
+            CGFloat a = w * 0.145, b = w * 0.40, g = w * 0.045;
+            // One piece (up), rotated into the other three directions.
+            CGPoint piece[6] = {{-a, -b}, {a, -b}, {a, -g - a * 0.55},
+                                {a * 0.45, -g}, {-a * 0.45, -g}, {-a, -g - a * 0.55}};
+            for (int dir = 0; dir < 4; dir++) {
+                UIBezierPath *pp = [UIBezierPath bezierPath];
+                for (int i = 0; i < 6; i++) {
+                    CGFloat x = piece[i].x, y = piece[i].y, rx, ry;
+                    switch (dir) {
+                    case 1: rx = -y; ry = x; break;
+                    case 2: rx = -x; ry = -y; break;
+                    case 3: rx = y; ry = -x; break;
+                    default: rx = x; ry = y; break;
+                    }
+                    CGPoint pt = CGPointMake(cx + rx, cy + ry);
+                    if (i == 0) [pp moveToPoint:pt]; else [pp addLineToPoint:pt];
+                }
+                [pp closePath];
+                CAShapeLayer *pl = [CAShapeLayer layer];
+                pl.path = pp.CGPath;
+                pl.fillColor = [UIColor colorWithRed:0.23 green:0.23 blue:0.25 alpha:0.95].CGColor;
+                pl.strokeColor = [[UIColor whiteColor] colorWithAlphaComponent:0.5].CGColor;
+                pl.lineWidth = 1;
+                pl.lineJoin = kCALineJoinRound;
+                [c.layer addSublayer:pl];
+            }
+            s.path = nil;
         } else if ([shape isEqualToString:@"stick"]) {
             [path addArcWithCenter:CGPointMake(cx, cy) radius:r * 1.15 startAngle:0 endAngle:M_PI * 2 clockwise:YES];
             s.fillColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16].CGColor;
         }
-        s.path = path.CGPath;
+        if (![shape isEqualToString:@"dpad"]) s.path = path.CGPath;
         s.strokeColor = color.CGColor;
         s.lineWidth = 2.5;
         if (!s.fillColor) s.fillColor = [UIColor clearColor].CGColor;
@@ -618,7 +648,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (portrait) return @{
         @"L2": @[@0.11, @0.08], @"L1": @[@0.30, @0.08],
         @"R1": @[@0.70, @0.08], @"R2": @[@0.89, @0.08],
-        @"dpad": @[@0.17, @0.34], @"lstick": @[@0.24, @0.72],
+        @"dpad": @[@0.17, @0.34], @"lstick": @[@0.24, @0.72], @"L3": @[@0.10, @0.72], @"R3": @[@0.90, @0.72],
         @"rstick": @[@0.76, @0.72],
         @"triangle": @[@0.825, @0.30], @"square": @[@0.72, @0.44],
         @"circle": @[@0.93, @0.44], @"cross": @[@0.825, @0.58],
@@ -627,7 +657,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     return @{
         @"L2": @[@0.07, @0.10], @"L1": @[@0.17, @0.10],
         @"R1": @[@0.83, @0.10], @"R2": @[@0.93, @0.10],
-        @"dpad": @[@0.13, @0.42], @"lstick": @[@0.27, @0.80],
+        @"dpad": @[@0.13, @0.42], @"lstick": @[@0.27, @0.80], @"L3": @[@0.185, @0.80], @"R3": @[@0.83, @0.88],
         @"rstick": @[@0.73, @0.80],
         @"triangle": @[@0.88, @0.32], @"square": @[@0.79, @0.50],
         @"circle": @[@0.97, @0.50], @"cross": @[@0.88, @0.68],
@@ -654,6 +684,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     [self touchControl:@"square" title:@"" size:CGSizeMake(58, 58) shape:@"square"];
     [self touchControl:@"circle" title:@"" size:CGSizeMake(58, 58) shape:@"circle"];
     [self touchControl:@"cross" title:@"" size:CGSizeMake(58, 58) shape:@"cross"];
+    [self touchControl:@"L3" title:@"L3" size:CGSizeMake(52, 36) shape:nil];
+    [self touchControl:@"R3" title:@"R3" size:CGSizeMake(52, 36) shape:nil];
     [self touchControl:@"select" title:@"SELECT" size:CGSizeMake(78, 36) shape:nil];
     [self touchControl:@"start" title:@"START" size:CGSizeMake(78, 36) shape:nil];
 
@@ -819,6 +851,183 @@ static void installHUD(void) {
     });
 }
 
+
+// ---- In-game touch extras: L3/R3 buttons + finger look ----
+// DuoKit's overlay has no L3/R3 and no swipe-to-look, so the shell adds
+// both on top of the proven DuoKit pad, writing the same NFSDUO04 hook
+// table DuoKit writes (buttons 0x08 PS2 bit order: L3 = bit 1, R3 =
+// bit 2; rightStick 0x18 x | y << 8 | 0x10000 while touch owns it).
+// L3/R3 live in a pass-through window above the game so DuoKit's own
+// controls keep every other touch. Finger look is a pan recognizer on
+// the game window that only starts in the empty middle of the screen
+// (never on the sticks/buttons at the edges), does not cancel touches,
+// and drives the right stick by swipe distance; releasing recenters
+// and hands the stick back to a controller. Both read their settings
+// live: GOW.touchHidden hides L3/R3, GOW.fingerLook gates the swipe.
+@interface GowExtrasWindow : UIWindow
+@end
+@implementation GowExtrasWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    for (UIView *sub in self.subviews.reverseObjectEnumerator)
+        if ([sub isKindOfClass:[UIButton class]] && !sub.hidden &&
+            CGRectContainsPoint(sub.frame, point)) return sub;
+    return nil; // everything else falls through to the game/DuoKit pad
+}
+@end
+
+@interface GowTouchExtras : NSObject <UIGestureRecognizerDelegate>
+@property(nonatomic, strong) GowExtrasWindow *window;
+@property(nonatomic, strong) UIButton *l3;
+@property(nonatomic, strong) UIButton *r3;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) uint32_t heldBits;
+@property(nonatomic) BOOL lookActive;
+@property(nonatomic) CGPoint lookVector; // -1..1 right-stick deflection
+@property(nonatomic) CGSize lastSize;
+@end
+@implementation GowTouchExtras
+- (UIButton *)padButton:(NSString *)title bit:(uint32_t)bit {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(0, 0, 52, 36);
+    b.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
+    b.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55].CGColor;
+    b.layer.borderWidth = 1;
+    b.layer.cornerRadius = 18;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    b.tag = (NSInteger)bit;
+    [b addTarget:self action:@selector(buttonDown:) forControlEvents:UIControlEventTouchDown];
+    [b addTarget:self action:@selector(buttonUp:)
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                         UIControlEventTouchCancel];
+    return b;
+}
+- (void)writeHeld {
+    // OR our bits in; DuoKit rewrites the field on its own touch
+    // changes, so the display link re-asserts while held.
+    __atomic_fetch_or(buttonsPtr(), self.heldBits, __ATOMIC_RELAXED);
+}
+- (void)buttonDown:(UIButton *)b {
+    self.heldBits |= (uint32_t)b.tag;
+    b.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
+    [self writeHeld];
+}
+- (void)buttonUp:(UIButton *)b {
+    self.heldBits &= ~(uint32_t)b.tag;
+    b.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
+    __atomic_fetch_and(buttonsPtr(), ~(uint32_t)b.tag, __ATOMIC_RELAXED);
+}
+- (CGPoint)editorCenter:(NSString *)name fallback:(CGPoint)fb size:(CGSize)size {
+    CGFloat nx = fb.x, ny = fb.y;
+    NSString *saved = [defs() stringForKey:[@"GOW.touchLayout." stringByAppendingString:name]];
+    if (saved.length) {
+        NSArray *parts = [saved componentsSeparatedByString:@","];
+        if (parts.count == 2) { nx = [parts[0] doubleValue]; ny = [parts[1] doubleValue]; }
+    }
+    return CGPointMake(nx * size.width, ny * size.height);
+}
+- (void)layoutButtons {
+    CGSize size = self.window.bounds.size;
+    if (CGSizeEqualToSize(size, self.lastSize) && size.width > 0) return;
+    self.lastSize = size;
+    self.l3.center = [self editorCenter:@"L3" fallback:CGPointMake(0.185, 0.80) size:size];
+    self.r3.center = [self editorCenter:@"R3" fallback:CGPointMake(0.83, 0.88) size:size];
+}
+- (void)tick {
+    BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
+    self.l3.hidden = hidden;
+    self.r3.hidden = hidden;
+    [self layoutButtons];
+    if (self.heldBits) [self writeHeld];
+    if (self.lookActive) {
+        uint32_t x = (uint32_t)lround(128 + self.lookVector.x * 127);
+        uint32_t y = (uint32_t)lround(128 + self.lookVector.y * 127);
+        if (x > 255) x = 255;
+        if (y > 255) y = 255;
+        __atomic_store_n(rightStickPtr(), x | (y << 8) | 0x10000u, __ATOMIC_RELAXED);
+    }
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
+       shouldReceiveTouch:(UITouch *)touch {
+    if (![defs() boolForKey:@"GOW.fingerLook"]) return NO;
+    if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
+    UIView *win = gr.view;
+    CGPoint pt = [touch locationInView:win];
+    CGFloat w = CGRectGetWidth(win.bounds), h = CGRectGetHeight(win.bounds);
+    // Empty middle of the screen only: sticks, D-pad and face buttons
+    // live at the edges and keep their touches untouched.
+    return pt.x > w * 0.30 && pt.x < w * 0.70 && pt.y > h * 0.12 && pt.y < h * 0.88;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+- (void)lookPan:(UIPanGestureRecognizer *)pan {
+    CGPoint move = [pan translationInView:pan.view];
+    if (pan.state == UIGestureRecognizerStateBegan ||
+        pan.state == UIGestureRecognizerStateChanged) {
+        self.lookActive = YES;
+        CGFloat dx = MAX(-1.0, MIN(1.0, move.x / 90.0));
+        CGFloat dy = MAX(-1.0, MIN(1.0, move.y / 90.0));
+        self.lookVector = CGPointMake(dx, dy);
+        [self tick];
+    } else if (pan.state == UIGestureRecognizerStateEnded ||
+               pan.state == UIGestureRecognizerStateCancelled ||
+               pan.state == UIGestureRecognizerStateFailed) {
+        self.lookActive = NO;
+        self.lookVector = CGPointZero;
+        // Recenter, then release ownership so a controller's right
+        // stick (or DuoKit's) drives again.
+        __atomic_store_n(rightStickPtr(), 128u | (128u << 8) | 0x10000u, __ATOMIC_RELAXED);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!self.lookActive)
+                __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
+        });
+    }
+}
+@end
+static GowTouchExtras *g_extras = nil;
+static void installTouchExtras(void) {
+    if (g_extras) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (g_extras) return;
+        UIWindow *win = nil;
+        UIWindowScene *scene = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
+            if ([s isKindOfClass:[UIWindowScene class]]) {
+                scene = (UIWindowScene *)s;
+                for (UIWindow *w in scene.windows) if (w.isKeyWindow) win = w;
+            }
+        if (!win || !scene) return;
+        GowTouchExtras *extras = [GowTouchExtras new];
+        extras.window = [[GowExtrasWindow alloc] initWithWindowScene:scene];
+        extras.window.backgroundColor = [UIColor clearColor];
+        extras.window.windowLevel = UIWindowLevelNormal + 2;
+        extras.window.rootViewController = [UIViewController new];
+        extras.window.rootViewController.view.backgroundColor = [UIColor clearColor];
+        extras.window.rootViewController.view.userInteractionEnabled = NO;
+        extras.l3 = [extras padButton:@"L3" bit:(1u << 1)];
+        extras.r3 = [extras padButton:@"R3" bit:(1u << 2)];
+        [extras.window addSubview:extras.l3];
+        [extras.window addSubview:extras.r3];
+        [extras.window setHidden:NO];
+        UIPanGestureRecognizer *pan =
+            [[UIPanGestureRecognizer alloc] initWithTarget:extras action:@selector(lookPan:)];
+        pan.delegate = extras;
+        pan.cancelsTouchesInView = NO;
+        pan.delaysTouchesBegan = NO;
+        pan.maximumNumberOfTouches = 1;
+        [win addGestureRecognizer:pan];
+        extras.link = [CADisplayLink displayLinkWithTarget:extras selector:@selector(tick)];
+        [extras.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        g_extras = extras;
+        [extras tick];
+    });
+}
+
 // ---- interception ----
 typedef void (*PostFinishLaunch)(id, SEL);
 static PostFinishLaunch g_next = NULL;       // DuoKit's wrapper
@@ -826,9 +1035,76 @@ static id g_delegate = nil; static SEL g_cmd = NULL;
 static UIWindow *g_shellWindow = nil;
 static BOOL g_shellShown = NO;
 
-static void handOver(BOOL autoPlay) {
+// Orientation rule (user-locked): the launcher/start menu may be
+// portrait or landscape, but gameplay is landscape only. The plist
+// allows every orientation (the shell needs portrait), and DuoKit/SDL
+// view controllers are closed, so at CONTINUE we pin every non-shell
+// view controller class to landscape and force the scene to rotate.
+// The lock is one-way for the session: there is no path back to the
+// launcher after CONTINUE, so the replacement IMP never needs the
+// original.
+static BOOL g_gameplayLandscapeOnly = NO;
+static UIInterfaceOrientationMask gow_landscape_orientations(id self, SEL cmd) {
+    return UIInterfaceOrientationMaskLandscape;
+}
+static void lockClassToLandscape(Class cls) {
+    if (!cls || cls == [GowShellVC class]) return;
+    SEL sel = @selector(supportedInterfaceOrientations);
+    Method inherited = class_getInstanceMethod(cls, sel);
+    const char *types = inherited ? method_getTypeEncoding(inherited) : "Q@:";
+    // Add an override on this exact class; if the class already defines
+    // the method itself, replace that IMP instead (never touch a
+    // superclass, which other screens may still rely on pre-lock).
+    if (class_addMethod(cls, sel, (IMP)gow_landscape_orientations, types)) return;
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; i++)
+        if (method_getName(methods[i]) == sel)
+            method_setImplementation(methods[i], (IMP)gow_landscape_orientations);
+    free(methods);
+}
+static void lockViewControllerTree(UIViewController *vc) {
+    if (!vc || [vc isKindOfClass:[GowShellVC class]]) return;
+    lockClassToLandscape([vc class]);
+    for (UIViewController *child in vc.childViewControllers) lockViewControllerTree(child);
+    if (vc.presentedViewController) lockViewControllerTree(vc.presentedViewController);
+}
+// Menus presented during gameplay (DuoKit quick menu etc.) are created
+// after the lock; patch their class on presentation so they cannot
+// re-enable portrait either.
+typedef void (*PresentVC)(id, SEL, UIViewController *, BOOL, void (^)(void));
+static PresentVC g_presentNext = NULL;
+static void gow_present(id self, SEL cmd, UIViewController *vc, BOOL animated, void (^done)(void)) {
+    if (g_gameplayLandscapeOnly) lockViewControllerTree(vc);
+    g_presentNext(self, cmd, vc, animated, done);
+    if (g_gameplayLandscapeOnly) [vc setNeedsUpdateOfSupportedInterfaceOrientations];
+}
+static void lockGameplayToLandscape(void) {
+    g_gameplayLandscapeOnly = YES;
+    for (const char *name : {"SDLUIKitViewController", "SDLViewController",
+                             "SDLUIKitSceneDelegate"})
+        lockClassToLandscape(objc_getClass(name));
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *scene = (UIWindowScene *)s;
+        for (UIWindow *w in scene.windows) {
+            if (w == g_shellWindow) continue;
+            lockViewControllerTree(w.rootViewController);
+            [w.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+        if (@available(iOS 16.0, *)) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc]
+                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+            [scene requestGeometryUpdateWithPreferences:prefs errorHandler:nil];
+        }
+    }
+}
+
+static void doHandOver(BOOL autoPlay) {
     [g_shellWindow setHidden:YES]; g_shellWindow = nil;
     if (g_next) g_next(g_delegate, g_cmd);   // DuoKit startMenu (stock setup)
+    installTouchExtras(); // L3/R3 + finger look over the DuoKit pad
     if (autoPlay) {
         // Auto-tap Play in the stock menu; if not found it stays as fallback.
         for (int i = 1; i <= 10; i++) {
@@ -845,6 +1121,9 @@ static void handOver(BOOL autoPlay) {
                                 NSString *t = [b titleForState:UIControlStateNormal] ?: @"";
                                 if ([t isEqualToString:@"Play"] || [t isEqualToString:@"Continue"]) {
                                     [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+                                    // Game VC may only exist now; re-assert
+                                    // the landscape lock on it.
+                                    lockGameplayToLandscape();
                                     installHUD(); return;
                                 }
                             }
@@ -854,6 +1133,19 @@ static void handOver(BOOL autoPlay) {
                 }
             });
         }
+    }
+}
+static void handOver(BOOL autoPlay) {
+    BOOL portrait = g_shellWindow &&
+        CGRectGetHeight(g_shellWindow.bounds) > CGRectGetWidth(g_shellWindow.bounds);
+    lockGameplayToLandscape();
+    if (portrait) {
+        // Let the scene finish rotating to landscape before DuoKit
+        // builds its menu/game surface, so it never sizes for portrait.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ doHandOver(autoPlay); });
+    } else {
+        doHandOver(autoPlay);
     }
 }
 static void gow_post_finish_launch(id self, SEL cmd) {
@@ -877,6 +1169,10 @@ __attribute__((constructor)) static void gow_shell_install(void) {
     Method m = class_getInstanceMethod(delegate, sel_registerName("postFinishLaunch"));
     if (!m) return;
     g_next = (PostFinishLaunch)method_setImplementation(m, (IMP)gow_post_finish_launch);
+    Method present = class_getInstanceMethod([UIViewController class],
+                                             @selector(presentViewController:animated:completion:));
+    if (present)
+        g_presentNext = (PresentVC)method_setImplementation(present, (IMP)gow_present);
 }
 
 // Noto Serif SemiBold (subset), SIL OFL 1.1

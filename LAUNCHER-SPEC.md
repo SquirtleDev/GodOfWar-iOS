@@ -94,3 +94,32 @@ until next CI run + install.
   - Not device-verified yet: HUD/menu/FMV framing and culling at
     2.168 aspect, menu-background factor in non-native modes,
     DK5.touchMode enum.
+
+## Landscape gameplay, circled D-pad, L3/R3, finger look (2026-12-21 night)
+
+- Orientation: launcher/start menu portrait + landscape; gameplay
+  landscape only. At CONTINUE the shell pins every non-shell view
+  controller class (SDL/DuoKit, incl. menus presented later) to
+  `UIInterfaceOrientationMaskLandscape` and requests a landscape
+  scene geometry update; from portrait it waits for the rotation
+  before handing over so DuoKit never sizes for portrait.
+- D-pad (Touch Layout editor): circled DualShock 2 style — dark
+  circular base, four separate grey directional pieces with gaps,
+  angled inner corners, center dip. No white plus. DuoKit's in-game
+  pad is closed-framework and keeps its own D-pad drawing.
+- L3/R3: editor controls (draggable, persisted like the rest) plus
+  real in-game buttons in a pass-through window above the game at
+  the editor positions, writing NFSDUO04 buttons bits 1 (L3) and
+  2 (R3), re-asserted per frame while held. Hidden with touch
+  controls. Rage = hold both.
+- Finger look (Settings row, default On, value Swipe/Off,
+  `GOW.fingerLook`, read live): swipe in the empty middle of the
+  screen drives the right stick (NFSDUO04 rightStick, owned while
+  swiping, 90pt = full deflection); release recenters and hands
+  the stick back. Edge controls keep their touches; the recognizer
+  never cancels touches. Left stick stays movement.
+- Settings now 9 rows (Finger look after Touch controls); row pitch
+  tightened so all rows + note fit both orientations, no overlap.
+- Not device-verified yet: L3/R3 bits vs DuoKit button rewrites,
+  finger-look feel/sensitivity and camera direction, landscape
+  lock against DuoKit/SDL controllers, editor D-pad on device.
