@@ -17,6 +17,7 @@
 #include <os/proc.h>
 #include <objc/runtime.h>
 #include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 
@@ -616,7 +617,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
     for (UIView *c in self.touchControls)
         if ([c.accessibilityIdentifier isEqualToString:@"rstick"]) c.hidden = fingerLook;
-    UILabel *sub = [self.touchTopBar viewWithTag:77];
+    UILabel *sub = (UILabel *)[self.touchTopBar viewWithTag:77];
     if (sub) sub.text = fingerLook
         ? @"Finger look on: right stick removed, swipe to look. Drag controls to move them."
         : @"Drag controls to move them. The game does not start here.";
@@ -994,7 +995,7 @@ static void installHUD(void) {
 @property(nonatomic) BOOL lookActive;
 @property(nonatomic) CGPoint lookVector; // -1..1 right-stick deflection
 @property(nonatomic) CGSize lastSize;
-@property(nonatomic, weak) UIView *hiddenRightStick; // DuoKit DKStick we hid
+@property(nonatomic, strong) UIView *hiddenRightStick; // DuoKit DKStick we hid (strong: no ARC in this build, weak does not compile under MRC; retaining one stick view is harmless)
 @property(nonatomic) NSInteger tickCount;
 @property(nonatomic) double appliedScale; // L3/R3 size last applied
 @end
@@ -1103,7 +1104,9 @@ static void installHUD(void) {
                         x.backgroundColor = [UIColor clearColor];
                         for (CALayer *sub in x.layer.sublayers) {
                             if (![sub isKindOfClass:[CAShapeLayer class]]) continue;
-                            CGRect pb = CGPathGetBoundingBox(((CAShapeLayer *)sub).path);
+                            CGPathRef subPath = ((CAShapeLayer *)sub).path;
+                            if (!subPath) continue;
+                            CGRect pb = CGPathGetBoundingBox(subPath);
                             if (pb.size.width >= x.bounds.size.width * 0.9 &&
                                 pb.size.height >= x.bounds.size.height * 0.9)
                                 sub.hidden = YES;
