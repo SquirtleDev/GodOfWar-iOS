@@ -197,3 +197,20 @@ until next CI run + install.
   window exists yet instead of giving up for the session, and the
   extras window is re-shown if anything hid it.
 - Not device-verified yet: pad appearance on device after rerun.
+
+## Own overlay replaces DuoKit pad (2026-12-21 late)
+
+Title screenshot after `8957bd7d` still showed no controls at all —
+no DuoKit pad and no L3/R3 extras. The shell now draws/handles the
+full PS2 pad itself (`GowOverlayView` in a pass-through window at
+level 500): L2/L1/R1/R2, D-pad pieces (no circle), left stick,
+tight face diamond, SELECT/START, L3/R3, right stick or finger-look
+swipe (right stick removed while finger look on). Editor positions,
+opacity (35% default, borders/glyphs floored at 55% alpha so they
+show over bright gameplay) and size apply live. Input writes
+NFSDUO04 directly (buttons 0x08 PS2 bit order, leftStick 0x0C,
+rightStick 0x18). DuoKit pad pinned hidden (`DK5.touchMode = 2`)
+and its pad views hidden 4x/sec so it cannot double up or block
+touches. One-time `GOW.ownOverlayV1` migration resets
+`GOW.touchHidden` to shown so a stale hidden state cannot leave
+gameplay with no controls; the switch can hide them again after.

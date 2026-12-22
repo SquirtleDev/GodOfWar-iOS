@@ -2,8 +2,8 @@
 // Sits in front of DuoKit (closed framework, credited in README only):
 // intercepts SDLUIKitDelegate postFinishLaunch after DuoKit's own hook,
 // shows the approved mock UI, writes real DK5.* settings, then hands over
-// to DuoKit's startMenu and auto-taps Play so its proven touch overlay /
-// FX / saves setup still runs. If Play is not found, the stock menu stays
+// to DuoKit's startMenu and auto-taps Play so its FX / saves setup
+// still runs. In-game controls are the shell's own PS2 overlay. If Play is not found, the stock menu stays
 // as a safe fallback. FPS/RAM overlay reads the NFSDUO04 presents counter.
 // iOS only: convert.sh also builds a native Mac ps2run from the same
 // sources, and UIKit does not exist there (run #4 failure).
@@ -27,6 +27,7 @@ extern const char *kFontB64; // defined at end of file (Noto Serif SemiBold subs
 
 static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x14); }
 static uint32_t *buttonsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x08); }
+static uint32_t *leftStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x0C); }
 static uint32_t *rightStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x18); }
 static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
 // Touch control appearance (Touch Layout sliders, read live in game).
@@ -556,13 +557,18 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (![defs() objectForKey:@"GOW.controlOpacity"]) [defs() setDouble:0.35 forKey:@"GOW.controlOpacity"];
     if (![defs() objectForKey:@"GOW.controlSize"]) [defs() setDouble:1.0 forKey:@"GOW.controlSize"];
     [self writeAspectFile];
-    // DuoKit touchMode enum (verified in the framework binary):
-    // 0 = Auto (pad hides itself when a controller is connected),
-    // 1 = Always On, 2 = Hidden. Its registered default is 0/Auto,
-    // which can leave gameplay with no controls at all, so pin the
-    // mode from our own Touch controls switch every launch.
-    [defs() setInteger:([defs() boolForKey:@"GOW.touchHidden"] ? 2 : 1)
-                forKey:@"DK5.touchMode"];
+    // One-time: controls must pop up in gameplay. A stale hidden
+    // state from the DuoKit-pad builds left the title screen with
+    // no controls at all, so this build resets visibility once;
+    // the Touch controls switch can hide them again after that.
+    if (![defs() objectForKey:@"GOW.ownOverlayV1"]) {
+        [defs() setBool:NO forKey:@"GOW.touchHidden"];
+        [defs() setBool:YES forKey:@"GOW.ownOverlayV1"];
+    }
+    // The shell draws its own full PS2 overlay in game (DuoKit's pad
+    // never showed on device), so DuoKit's pad stays hidden: enum
+    // 0 = Auto, 1 = Always On, 2 = Hidden.
+    [defs() setInteger:2 forKey:@"DK5.touchMode"];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
     [defs() synchronize];
     [self forceWidescreenKeys];
@@ -591,13 +597,11 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 // ---- Touch Layout editor (shell only, never launches the game) ----
 - (void)setTouchHidden:(BOOL)hidden {
     [defs() setBool:hidden forKey:@"GOW.touchHidden"];
-    // DuoKit's own overlay switch, enum verified in the framework
-    // binary: 0 = Auto (hides when a controller connects), 1 = Always
-    // On, 2 = Hidden. Never write 0: Auto is how gameplay ended up
-    // with no controls. The editor preview below always shows the
-    // controls either way, dimmed while hidden, so editing works in
-    // both states.
-    [defs() setInteger:(hidden ? 2 : 1) forKey:@"DK5.touchMode"];
+    // Visibility drives the shell's own in-game overlay. DuoKit's
+    // pad stays hidden (2) either way: it never showed on device
+    // and the own overlay replaces it. The editor preview below
+    // always shows the controls, dimmed while hidden.
+    [defs() setInteger:2 forKey:@"DK5.touchMode"];
     [defs() synchronize];
     [self syncTouchEditor];
     for (UIView *x in self.view.subviews) [self refreshValues:x];
@@ -964,19 +968,25 @@ static void installHUD(void) {
 }
 
 
-// ---- In-game touch extras: L3/R3 buttons + finger look ----
-// DuoKit's overlay has no L3/R3 and no swipe-to-look, so the shell adds
-// both on top of the proven DuoKit pad, writing the same NFSDUO04 hook
-// table DuoKit writes (buttons 0x08 PS2 bit order: L3 = bit 1, R3 =
-// bit 2; rightStick 0x18 x | y << 8 | 0x10000 while touch owns it).
-// L3/R3 live in a pass-through window above the game so DuoKit's own
-// controls keep every other touch. Finger look is a pan recognizer on
-// the game window that only starts in the empty middle of the screen
-// (never on the sticks/buttons at the edges), does not cancel touches,
-// and drives the right stick by swipe distance; releasing recenters
-// and hands the stick back to a controller. Both read their settings
-// live: GOW.touchHidden hides L3/R3, GOW.fingerLook gates the swipe
-// and removes DuoKit's right DKStick from the screen (editor too).
+// ---- In-game touch overlay: the shell's own full PS2 pad ----
+// DuoKit's pad never popped up on device (title screenshot 2026-12-21:
+// no DuoKit controls and no L3/R3 extras either, even after pinning
+// DK5.touchMode=1 Always On and unhiding DKTouchView every 0.25s), so
+// the shell no longer relies on it. This overlay draws and handles
+// every control itself in a pass-through window far above the game
+// window (level 500, below alerts): L2/L1/R1/R2, DualShock 2 D-pad
+// pieces (no circle), left stick, triangle/square/circle/cross in a
+// tight diamond, SELECT/START, L3/R3 (rage = hold both), and either
+// the right stick or finger-look swipe (right stick removed while
+// finger look is on). Positions come from the Touch Layout editor
+// (GOW.touchLayout.*), opacity/size from its sliders, visibility from
+// GOW.touchHidden. Input writes the NFSDUO04 hook table directly:
+// buttons 0x08 PS2 bit order (select 0, L3 1, R3 2, start 3, up 4,
+// right 5, down 6, left 7, L2 8, R2 9, L1 10, R1 11, triangle 12,
+// circle 13, cross 14, square 15; bits 8/9 also give L2/R2 full
+// pressure), leftStick 0x0C, rightStick 0x18 (x | y << 8 | 0x10000
+// while touch owns the stick). DuoKit's own pad is pinned hidden
+// (DK5.touchMode = 2) so it cannot double up or block touches.
 @interface GowLandscapeVC : UIViewController
 @end
 @implementation GowLandscapeVC
@@ -985,280 +995,437 @@ static void installHUD(void) {
     return UIInterfaceOrientationMaskLandscape;
 }
 @end
+
+@interface GowOverlayView : UIView
+@property(nonatomic) uint32_t heldBits;
+@property(nonatomic) BOOL leftActive;
+@property(nonatomic) CGPoint leftVector;   // -1..1
+@property(nonatomic) BOOL rightActive;    // right stick or finger look
+@property(nonatomic) CGPoint rightVector;  // -1..1
+- (BOOL)hitAtPoint:(CGPoint)pt; // control or finger-look zone?
+@end
+
 @interface GowExtrasWindow : UIWindow
+@property(nonatomic, assign) GowOverlayView *overlay; // owned by root VC view
 @end
 @implementation GowExtrasWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    for (UIView *sub in self.subviews.reverseObjectEnumerator)
-        if ([sub isKindOfClass:[UIButton class]] && !sub.hidden &&
-            CGRectContainsPoint(sub.frame, point)) return sub;
-    return nil; // everything else falls through to the game/DuoKit pad
+    // Pass-through everywhere except on a control / look zone, so the
+    // game and DuoKit menus keep every other touch.
+    if (self.overlay && !self.overlay.hidden &&
+        [self.overlay hitAtPoint:point]) return self.overlay;
+    return nil;
 }
 @end
 
-@interface GowTouchExtras : NSObject <UIGestureRecognizerDelegate>
-@property(nonatomic, strong) GowExtrasWindow *window;
-@property(nonatomic, strong) UIButton *l3;
-@property(nonatomic, strong) UIButton *r3;
-@property(nonatomic, strong) CADisplayLink *link;
-@property(nonatomic) uint32_t heldBits;
-@property(nonatomic) BOOL lookActive;
-@property(nonatomic) CGPoint lookVector; // -1..1 right-stick deflection
-@property(nonatomic) CGSize lastSize;
-@property(nonatomic, strong) UIView *hiddenRightStick; // DuoKit DKStick we hid (strong: no ARC in this build, weak does not compile under MRC; retaining one stick view is harmless)
-@property(nonatomic) NSInteger tickCount;
-@property(nonatomic) double appliedScale; // L3/R3 size last applied
-@end
-@implementation GowTouchExtras
-- (UIButton *)padButton:(NSString *)title bit:(uint32_t)bit {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-    b.frame = CGRectMake(0, 0, 52, 36);
-    b.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
-    b.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55].CGColor;
-    b.layer.borderWidth = 1;
-    b.layer.cornerRadius = 18;
-    [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    b.tag = (NSInteger)bit;
-    [b addTarget:self action:@selector(buttonDown:) forControlEvents:UIControlEventTouchDown];
-    [b addTarget:self action:@selector(buttonUp:)
-        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
-                         UIControlEventTouchCancel];
-    return b;
+@implementation GowOverlayView {
+    NSMutableArray *_touches; // dicts: touch, kind, name, start
 }
-- (void)writeHeld {
-    // OR our bits in; DuoKit rewrites the field on its own touch
-    // changes, so the display link re-asserts while held.
-    __atomic_fetch_or(buttonsPtr(), self.heldBits, __ATOMIC_RELAXED);
-}
-- (void)buttonDown:(UIButton *)b {
-    self.heldBits |= (uint32_t)b.tag;
-    b.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35];
-    [self writeHeld];
-}
-- (void)buttonUp:(UIButton *)b {
-    self.heldBits &= ~(uint32_t)b.tag;
-    b.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.38];
-    __atomic_fetch_and(buttonsPtr(), ~(uint32_t)b.tag, __ATOMIC_RELAXED);
-}
-- (CGPoint)editorCenter:(NSString *)name fallback:(CGPoint)fb size:(CGSize)size {
-    CGFloat nx = fb.x, ny = fb.y;
-    NSString *saved = [defs() stringForKey:[@"GOW.touchLayout." stringByAppendingString:name]];
-    if (saved.length) {
-        NSArray *parts = [saved componentsSeparatedByString:@","];
-        if (parts.count == 2) { nx = [parts[0] doubleValue]; ny = [parts[1] doubleValue]; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        self.multipleTouchEnabled = YES;
+        _touches = [NSMutableArray array];
     }
-    return CGPointMake(nx * size.width, ny * size.height);
+    return self;
 }
-- (void)layoutButtons {
-    CGSize size = self.window.bounds.size;
-    if (size.width <= 0) return;
+// Control geometry, recomputed from bounds + editor prefs so layout,
+// opacity and size changes apply live. name, kind, bit, default
+// center (normalized), base size.
+- (NSArray *)controls {
     double scale = gowControlSize();
-    if (!CGSizeEqualToSize(size, self.lastSize) || scale != self.appliedScale) {
-        self.lastSize = size;
-        self.appliedScale = scale;
-        for (UIButton *b in @[self.l3, self.r3]) {
-            b.bounds = CGRectMake(0, 0, 52 * scale, 36 * scale);
-            b.layer.cornerRadius = 18 * scale;
-            b.titleLabel.font = [UIFont systemFontOfSize:13 * scale weight:UIFontWeightSemibold];
+    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
+    CGSize size = self.bounds.size;
+    NSArray *defsList = @[
+        @[@"L2", @"button", @(1u << 8), @0.07, @0.10, @64, @36],
+        @[@"L1", @"button", @(1u << 10), @0.17, @0.10, @64, @36],
+        @[@"R1", @"button", @(1u << 11), @0.83, @0.10, @64, @36],
+        @[@"R2", @"button", @(1u << 9), @0.93, @0.10, @64, @36],
+        @[@"dpad", @"dpad", @0, @0.13, @0.42, @112, @112],
+        @[@"lstick", @"lstick", @0, @0.27, @0.80, @104, @104],
+        @[@"rstick", @"rstick", @0, @0.73, @0.80, @104, @104],
+        @[@"triangle", @"button", @(1u << 12), @0.885, @0.255, @58, @58],
+        @[@"square", @"button", @(1u << 15), @0.819, @0.50, @58, @58],
+        @[@"circle", @"button", @(1u << 13), @0.951, @0.50, @58, @58],
+        @[@"cross", @"button", @(1u << 14), @0.885, @0.745, @58, @58],
+        @[@"L3", @"button", @(1u << 1), @0.185, @0.80, @52, @36],
+        @[@"R3", @"button", @(1u << 2), @0.795, @0.90, @52, @36],
+        @[@"select", @"button", @(1u << 0), @0.44, @0.92, @78, @36],
+        @[@"start", @"button", @(1u << 3), @0.56, @0.92, @78, @36],
+    ];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSArray *d in defsList) {
+        if (fingerLook && [d[0] isEqualToString:@"rstick"]) continue;
+        CGFloat nx = [d[3] doubleValue], ny = [d[4] doubleValue];
+        NSString *saved = [defs() stringForKey:
+            [@"GOW.touchLayout." stringByAppendingString:d[0]]];
+        if (saved.length) {
+            NSArray *parts = [saved componentsSeparatedByString:@","];
+            if (parts.count == 2) {
+                nx = [parts[0] doubleValue]; ny = [parts[1] doubleValue];
+            }
+        }
+        CGFloat w = [d[5] doubleValue] * scale, h = [d[6] doubleValue] * scale;
+        CGFloat cx = MIN(MAX(nx * size.width, w / 2), size.width - w / 2);
+        CGFloat cy = MIN(MAX(ny * size.height, h / 2), size.height - h / 2);
+        [out addObject:@{@"name": d[0], @"kind": d[1], @"bit": d[2],
+                         @"rect": [NSValue valueWithCGRect:
+                             CGRectMake(cx - w / 2, cy - h / 2, w, h)]}];
+    }
+    return out;
+}
+- (NSDictionary *)controlAtPoint:(CGPoint)pt {
+    for (NSDictionary *c in [self controls].reverseObjectEnumerator)
+        if (CGRectContainsPoint(CGRectInset([c[@"rect"] CGRectValue], -6, -6), pt))
+            return c;
+    return nil;
+}
+- (BOOL)lookZone:(CGPoint)pt {
+    if (![defs() boolForKey:@"GOW.fingerLook"]) return NO;
+    CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
+    if (pt.y <= h * 0.12 || pt.y >= h * 0.92) return NO;
+    if (pt.x > w * 0.30 && pt.x < w * 0.70) return YES;
+    return pt.x >= w * 0.70 && pt.x < w * 0.88 && pt.y > h * 0.72;
+}
+- (BOOL)hitAtPoint:(CGPoint)pt {
+    if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
+    return [self controlAtPoint:pt] != nil || [self lookZone:pt];
+}
+- (void)recompute {
+    uint32_t bits = 0;
+    BOOL la = NO, ra = NO;
+    CGPoint lv = CGPointZero, rv = CGPointZero;
+    for (NSDictionary *t in _touches) {
+        bits |= [t[@"bits"] unsignedIntValue];
+        if ([t[@"kind"] isEqualToString:@"lstick"]) {
+            la = YES; lv = [t[@"vector"] CGPointValue];
+        } else if ([t[@"kind"] isEqualToString:@"rstick"] ||
+                   [t[@"kind"] isEqualToString:@"look"]) {
+            ra = YES; rv = [t[@"vector"] CGPointValue];
         }
     }
-    self.l3.center = [self editorCenter:@"L3" fallback:CGPointMake(0.185, 0.80) size:size];
-    self.r3.center = [self editorCenter:@"R3" fallback:CGPointMake(0.795, 0.90) size:size];
+    self.heldBits = bits;
+    self.leftActive = la; self.leftVector = lv;
+    self.rightActive = ra; self.rightVector = rv;
+    [self setNeedsDisplay];
 }
-- (void)enforcePadStyle {
-    // Opacity + size settings in game, plus finger-look right-stick
-    // removal. DuoKit's pad is a closed framework, but its controls
-    // are DKDPad / DKFaceButtons / DKStick / DKPadButton views in the
-    // game window: fade and scale each control around its own center
-    // (never the whole DKPadView, which would move every position),
-    // and re-assert ~4x/sec since DuoKit may rebuild its pad.
-    // The face-button cluster gets an extra 0.85 scale so triangle /
-    // square / circle / cross sit closer together like a DualShock,
-    // instead of spread out. Finger look on hides the rightmost
-    // DKStick (left stick stays); off gives back exactly that stick.
-    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
-    if (!fingerLook && self.hiddenRightStick) {
-        self.hiddenRightStick.hidden = NO;
-        self.hiddenRightStick.userInteractionEnabled = YES;
-        self.hiddenRightStick = nil;
+- (void)updateTouch:(NSMutableDictionary *)t atPoint:(CGPoint)pt {
+    NSString *kind = t[@"kind"];
+    if ([kind isEqualToString:@"button"]) {
+        // Slide between buttons: the bit follows the finger.
+        NSDictionary *c = [self controlAtPoint:pt];
+        t[@"bits"] = (c && [c[@"kind"] isEqualToString:@"button"])
+            ? c[@"bit"] : @0;
+        t[@"name"] = c ? c[@"name"] : @"";
+    } else if ([kind isEqualToString:@"dpad"]) {
+        CGRect r = [t[@"rect"] CGRectValue];
+        CGFloat dx = (pt.x - CGRectGetMidX(r)) / (CGRectGetWidth(r) / 2);
+        CGFloat dy = (pt.y - CGRectGetMidY(r)) / (CGRectGetHeight(r) / 2);
+        uint32_t bits = 0;
+        if (dy < -0.30) bits |= 1u << 4;
+        if (dx > 0.30) bits |= 1u << 5;
+        if (dy > 0.30) bits |= 1u << 6;
+        if (dx < -0.30) bits |= 1u << 7;
+        t[@"bits"] = @(bits);
+    } else if ([kind isEqualToString:@"lstick"] ||
+               [kind isEqualToString:@"rstick"]) {
+        CGRect r = [t[@"rect"] CGRectValue];
+        CGFloat rad = CGRectGetWidth(r) / 2 * 0.72;
+        CGFloat dx = (pt.x - CGRectGetMidX(r)) / rad;
+        CGFloat dy = (pt.y - CGRectGetMidY(r)) / rad;
+        CGFloat len = hypot(dx, dy);
+        if (len > 1) { dx /= len; dy /= len; }
+        if (len < 0.12) { dx = 0; dy = 0; } // deadzone
+        t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
+    } else if ([kind isEqualToString:@"look"]) {
+        CGPoint start = [t[@"start"] CGPointValue];
+        CGFloat dx = MAX(-1.0, MIN(1.0, (pt.x - start.x) / 90.0));
+        CGFloat dy = MAX(-1.0, MIN(1.0, (pt.y - start.y) / 90.0));
+        t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
     }
-    double opacity = gowControlOpacity(), scale = gowControlSize();
-    BOOL touchHidden = [defs() boolForKey:@"GOW.touchHidden"];
-    Class dpadClass = objc_getClass("DKDPad");
-    Class faceClass = objc_getClass("DKFaceButtons");
-    Class stickClass = objc_getClass("DKStick");
-    Class buttonClass = objc_getClass("DKPadButton");
-    Class padClass = objc_getClass("DKTouchView"); // pad container
-    if (!dpadClass && !faceClass && !stickClass && !buttonClass && !padClass) return;
-    UIView *rightmost = nil;
-    CGFloat bestX = -1;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (UITouch *touch in touches) {
+        CGPoint pt = [touch locationInView:self];
+        NSDictionary *c = [self controlAtPoint:pt];
+        NSMutableDictionary *t = [NSMutableDictionary dictionary];
+        t[@"touch"] = touch;
+        t[@"bits"] = @0;
+        t[@"vector"] = [NSValue valueWithCGPoint:CGPointZero];
+        t[@"start"] = [NSValue valueWithCGPoint:pt];
+        if (c) {
+            t[@"kind"] = c[@"kind"]; t[@"name"] = c[@"name"];
+            t[@"rect"] = c[@"rect"];
+            [self updateTouch:t atPoint:pt];
+        } else if ([self lookZone:pt]) {
+            t[@"kind"] = @"look"; t[@"name"] = @"look";
+        } else continue;
+        [_touches addObject:t];
+    }
+    [self recompute];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    for (NSMutableDictionary *t in _touches)
+        if ([touches containsObject:t[@"touch"]])
+            [self updateTouch:t atPoint:[t[@"touch"] locationInView:self]];
+    [self recompute];
+}
+- (void)endTouches:(NSSet<UITouch *> *)touches {
+    NSMutableArray *keep = [NSMutableArray array];
+    for (NSDictionary *t in _touches)
+        if (![touches containsObject:t[@"touch"]]) [keep addObject:t];
+    [_touches setArray:keep];
+    [self recompute];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self endTouches:touches];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self endTouches:touches];
+}
+- (BOOL)isHeld:(NSString *)name {
+    for (NSDictionary *t in _touches)
+        if ([t[@"name"] isEqualToString:name] &&
+            ([t[@"bits"] unsignedIntValue] ||
+             [t[@"kind"] isEqualToString:@"lstick"] ||
+             [t[@"kind"] isEqualToString:@"rstick"])) return YES;
+    return NO;
+}
+- (void)drawRect:(CGRect)rect {
+    if ([defs() boolForKey:@"GOW.touchHidden"]) return;
+    double opacity = gowControlOpacity();
+    // Default 35% stays pretty transparent but must actually be
+    // visible over bright gameplay: fills use the slider value,
+    // borders/glyphs/text never drop below 55% alpha.
+    CGFloat fillA = (CGFloat)opacity;
+    CGFloat lineA = (CGFloat)MAX(opacity, 0.55);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    for (NSDictionary *c in [self controls]) {
+        CGRect r = [c[@"rect"] CGRectValue];
+        NSString *name = c[@"name"], *kind = c[@"kind"];
+        BOOL held = [self isHeld:name];
+        UIColor *fill = held
+            ? [[UIColor whiteColor] colorWithAlphaComponent:fillA + 0.25]
+            : [[UIColor blackColor] colorWithAlphaComponent:fillA + 0.20];
+        UIColor *line = [[UIColor whiteColor] colorWithAlphaComponent:lineA];
+        if ([kind isEqualToString:@"dpad"]) {
+            // Four separate DualShock 2 pieces, no circle behind.
+            CGFloat w = CGRectGetWidth(r), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+            CGFloat a = w * 0.145, b = w * 0.40, g = w * 0.045;
+            CGPoint piece[6] = {{-a, -b}, {a, -b}, {a, -g - a * 0.55},
+                                {a * 0.45, -g}, {-a * 0.45, -g}, {-a, -g - a * 0.55}};
+            uint32_t bits = 0;
+            for (NSDictionary *t in _touches)
+                if ([t[@"kind"] isEqualToString:@"dpad"])
+                    bits |= [t[@"bits"] unsignedIntValue];
+            uint32_t dirBits[4] = {1u << 4, 1u << 5, 1u << 6, 1u << 7};
+            for (int dir = 0; dir < 4; dir++) {
+                UIBezierPath *pp = [UIBezierPath bezierPath];
+                for (int i = 0; i < 6; i++) {
+                    CGFloat x = piece[i].x, y = piece[i].y, rx, ry;
+                    switch (dir) {
+                    case 1: rx = -y; ry = x; break;
+                    case 2: rx = -x; ry = -y; break;
+                    case 3: rx = y; ry = -x; break;
+                    default: rx = x; ry = y; break;
+                    }
+                    CGPoint pt = CGPointMake(cx + rx, cy + ry);
+                    if (i == 0) [pp moveToPoint:pt]; else [pp addLineToPoint:pt];
+                }
+                [pp closePath];
+                BOOL on = (bits & dirBits[dir]) != 0;
+                [(on ? [[UIColor whiteColor] colorWithAlphaComponent:fillA + 0.3]
+                     : [[UIColor colorWithRed:0.32 green:0.32 blue:0.35
+                                         alpha:fillA + 0.25]]) setFill];
+                [pp fill];
+                [line setStroke]; pp.lineWidth = 1; [pp stroke];
+            }
+            continue;
+        }
+        if ([kind isEqualToString:@"lstick"] || [kind isEqualToString:@"rstick"]) {
+            UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:r];
+            [[[UIColor blackColor] colorWithAlphaComponent:fillA] setFill];
+            [base fill]; [line setStroke]; base.lineWidth = 1.5; [base stroke];
+            CGPoint v = [kind isEqualToString:@"lstick"]
+                ? self.leftVector : self.rightVector;
+            CGFloat rad = CGRectGetWidth(r) / 2 * 0.72;
+            CGFloat kr = CGRectGetWidth(r) * 0.26;
+            CGRect knob = CGRectMake(CGRectGetMidX(r) + v.x * rad - kr,
+                                     CGRectGetMidY(r) + v.y * rad - kr,
+                                     kr * 2, kr * 2);
+            UIBezierPath *kp = [UIBezierPath bezierPathWithOvalInRect:knob];
+            [[[UIColor whiteColor] colorWithAlphaComponent:fillA + 0.25] setFill];
+            [kp fill]; [line setStroke]; kp.lineWidth = 1.5; [kp stroke];
+            continue;
+        }
+        // Buttons: face shapes are circles with PS2 glyphs, the rest pills.
+        BOOL face = [@[@"triangle", @"square", @"circle", @"cross"]
+            containsObject:name];
+        UIBezierPath *path = face
+            ? [UIBezierPath bezierPathWithOvalInRect:r]
+            : [UIBezierPath bezierPathWithRoundedRect:r
+                cornerRadius:CGRectGetHeight(r) / 2];
+        [fill setFill]; [path fill];
+        [line setStroke]; path.lineWidth = 1.5; [path stroke];
+        if (face) {
+            CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+            CGFloat gr = CGRectGetWidth(r) * 0.24;
+            UIBezierPath *glyph = [UIBezierPath bezierPath];
+            UIColor *color = [UIColor whiteColor];
+            if ([name isEqualToString:@"triangle"]) {
+                color = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:lineA];
+                [glyph moveToPoint:CGPointMake(cx, cy - gr)];
+                [glyph addLineToPoint:CGPointMake(cx + gr, cy + gr * 0.85)];
+                [glyph addLineToPoint:CGPointMake(cx - gr, cy + gr * 0.85)];
+                [glyph closePath];
+            } else if ([name isEqualToString:@"circle"]) {
+                color = [UIColor colorWithRed:1 green:0.45 blue:0.45 alpha:lineA];
+                [glyph addArcWithCenter:CGPointMake(cx, cy) radius:gr
+                    startAngle:0 endAngle:M_PI * 2 clockwise:YES];
+            } else if ([name isEqualToString:@"square"]) {
+                color = [UIColor colorWithRed:1 green:0.62 blue:0.85 alpha:lineA];
+                [glyph appendPath:[UIBezierPath bezierPathWithRect:
+                    CGRectMake(cx - gr * 0.85, cy - gr * 0.85, gr * 1.7, gr * 1.7)]];
+            } else {
+                color = [UIColor colorWithRed:0.55 green:0.70 blue:1 alpha:lineA];
+                [glyph moveToPoint:CGPointMake(cx - gr * 0.8, cy - gr * 0.8)];
+                [glyph addLineToPoint:CGPointMake(cx + gr * 0.8, cy + gr * 0.8)];
+                [glyph moveToPoint:CGPointMake(cx + gr * 0.8, cy - gr * 0.8)];
+                [glyph addLineToPoint:CGPointMake(cx - gr * 0.8, cy + gr * 0.8)];
+            }
+            [color setStroke]; glyph.lineWidth = 2.5; [glyph stroke];
+        } else {
+            NSString *title = [name uppercaseString];
+            UIFont *font = [UIFont systemFontOfSize:
+                ([title length] > 2 ? 11 : 13) * gowControlSize()
+                weight:UIFontWeightSemibold];
+            NSDictionary *attrs = @{
+                NSFontAttributeName: font,
+                NSForegroundColorAttributeName:
+                    [[UIColor whiteColor] colorWithAlphaComponent:lineA]};
+            CGSize ts = [title sizeWithAttributes:attrs];
+            [title drawAtPoint:CGPointMake(CGRectGetMidX(r) - ts.width / 2,
+                                           CGRectGetMidY(r) - ts.height / 2)
+                withAttributes:attrs];
+        }
+        (void)ctx;
+    }
+}
+@end
+
+@interface GowTouchExtras : NSObject
+@property(nonatomic, strong) GowExtrasWindow *window;
+@property(nonatomic, strong) GowOverlayView *overlay;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) NSInteger tickCount;
+@property(nonatomic) BOOL leftWasActive;
+@property(nonatomic) BOOL rightWasActive;
+@end
+@implementation GowTouchExtras
+- (void)hideDuoKitPad {
+    // Own overlay replaces DuoKit's pad: keep every DuoKit pad
+    // container/control hidden so it cannot double up, sit invisible
+    // over the game eating touches, or fight the hook table.
+    Class classes[6];
+    classes[0] = objc_getClass("DKTouchView");
+    classes[1] = objc_getClass("DKPadView");
+    classes[2] = objc_getClass("DKDPad");
+    classes[3] = objc_getClass("DKFaceButtons");
+    classes[4] = objc_getClass("DKStick");
+    classes[5] = objc_getClass("DKPadButton");
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
-            if (w == self.window) continue; // our L3/R3 window
+            if (w == self.window) continue;
             NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
             while (stack.count) {
                 UIView *x = stack.lastObject; [stack removeLastObject];
-                BOOL isDPad = dpadClass && [x isKindOfClass:dpadClass];
-                BOOL isFace = faceClass && [x isKindOfClass:faceClass];
-                BOOL isStick = stickClass && [x isKindOfClass:stickClass];
-                BOOL isButton = buttonClass && [x isKindOfClass:buttonClass];
-                if (padClass && [x isKindOfClass:padClass] && !touchHidden) {
-                    // Controls must actually pop up in gameplay: if
-                    // DuoKit's Auto mode or a stale visibility pass
-                    // hid the pad container, undo it and keep the pad
-                    // above the game surface. Children get the
-                    // opacity below; the container itself stays 1.
-                    x.hidden = NO;
-                    x.alpha = 1.0;
-                    x.userInteractionEnabled = YES;
-                    [x.superview bringSubviewToFront:x];
-                }
-                if (isDPad || isFace || isStick || isButton) {
-                    if (!touchHidden) {
-                        x.hidden = NO;
-                        x.userInteractionEnabled = YES;
+                for (int i = 0; i < 6; i++)
+                    if (classes[i] && [x isKindOfClass:classes[i]]) {
+                        x.hidden = YES;
+                        x.userInteractionEnabled = NO;
                     }
-                    x.alpha = opacity;
-                    double k = isFace ? scale * 0.85 : scale;
-                    x.transform = CGAffineTransformMakeScale(k, k);
-                    if (isDPad) {
-                        // No circle behind the D-pad buttons: clear the
-                        // backing and hide any full-size circular base
-                        // layer, keeping the four directional pieces.
-                        x.backgroundColor = [UIColor clearColor];
-                        for (CALayer *sub in x.layer.sublayers) {
-                            if (![sub isKindOfClass:[CAShapeLayer class]]) continue;
-                            CGPathRef subPath = ((CAShapeLayer *)sub).path;
-                            if (!subPath) continue;
-                            CGRect pb = CGPathGetBoundingBox(subPath);
-                            if (pb.size.width >= x.bounds.size.width * 0.9 &&
-                                pb.size.height >= x.bounds.size.height * 0.9)
-                                sub.hidden = YES;
-                        }
-                    }
-                    if (isStick && fingerLook) {
-                        CGPoint center = [x.superview convertPoint:x.center toView:w];
-                        if (center.x > CGRectGetWidth(w.bounds) / 2 && center.x > bestX) {
-                            bestX = center.x; rightmost = x;
-                        }
-                    }
-                }
                 [stack addObjectsFromArray:x.subviews];
             }
         }
     }
-    if (rightmost) {
-        rightmost.hidden = YES;
-        rightmost.userInteractionEnabled = NO;
-        self.hiddenRightStick = rightmost;
+}
+- (void)writeStick:(uint32_t *)ptr vector:(CGPoint)v active:(BOOL)active
+          wasActive:(BOOL *)wasActive {
+    if (active) {
+        uint32_t x = (uint32_t)lround(128 + v.x * 127);
+        uint32_t y = (uint32_t)lround(128 + v.y * 127);
+        if (x > 255) x = 255;
+        if (y > 255) y = 255;
+        __atomic_store_n(ptr, x | (y << 8) | 0x10000u, __ATOMIC_RELAXED);
+        *wasActive = YES;
+    } else if (*wasActive) {
+        *wasActive = NO;
+        // Recenter, then release ownership so a controller drives again.
+        __atomic_store_n(ptr, 128u | (128u << 8) | 0x10000u, __ATOMIC_RELAXED);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __atomic_store_n(ptr, 128u | (128u << 8), __ATOMIC_RELAXED);
+        });
     }
 }
 - (void)tick {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     if (self.window.hidden) [self.window setHidden:NO];
-    self.l3.hidden = hidden;
-    self.r3.hidden = hidden;
-    self.l3.alpha = gowControlOpacity();
-    self.r3.alpha = gowControlOpacity();
-    // Hierarchy walk is cheap but not free: re-assert ~4x/sec.
-    if ((self.tickCount++ % 15) == 0) [self enforcePadStyle];
-    [self layoutButtons];
-    if (self.heldBits) [self writeHeld];
-    if (self.lookActive) {
-        uint32_t x = (uint32_t)lround(128 + self.lookVector.x * 127);
-        uint32_t y = (uint32_t)lround(128 + self.lookVector.y * 127);
-        if (x > 255) x = 255;
-        if (y > 255) y = 255;
-        __atomic_store_n(rightStickPtr(), x | (y << 8) | 0x10000u, __ATOMIC_RELAXED);
+    self.overlay.hidden = hidden;
+    self.overlay.frame = self.window.bounds;
+    // Re-assert ~4x/sec: DuoKit may rebuild its pad, and opacity /
+    // size / layout / finger-look changes apply live.
+    if ((self.tickCount++ % 15) == 0) {
+        [self hideDuoKitPad];
+        [self.overlay setNeedsDisplay];
     }
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
-       shouldReceiveTouch:(UITouch *)touch {
-    if (![defs() boolForKey:@"GOW.fingerLook"]) return NO;
-    if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
-    UIView *win = gr.view;
-    CGPoint pt = [touch locationInView:win];
-    CGFloat w = CGRectGetWidth(win.bounds), h = CGRectGetHeight(win.bounds);
-    // Empty middle of the screen, plus the zone the removed right
-    // stick used to occupy (lower right, below the face buttons).
-    // Left stick, D-pad and face buttons keep their touches.
-    if (pt.y <= h * 0.12 || pt.y >= h * 0.92) return NO;
-    if (pt.x > w * 0.30 && pt.x < w * 0.70) return YES;
-    return pt.x >= w * 0.70 && pt.x < w * 0.88 && pt.y > h * 0.72;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
-}
-- (void)lookPan:(UIPanGestureRecognizer *)pan {
-    CGPoint move = [pan translationInView:pan.view];
-    if (pan.state == UIGestureRecognizerStateBegan ||
-        pan.state == UIGestureRecognizerStateChanged) {
-        self.lookActive = YES;
-        CGFloat dx = MAX(-1.0, MIN(1.0, move.x / 90.0));
-        CGFloat dy = MAX(-1.0, MIN(1.0, move.y / 90.0));
-        self.lookVector = CGPointMake(dx, dy);
-        [self tick];
-    } else if (pan.state == UIGestureRecognizerStateEnded ||
-               pan.state == UIGestureRecognizerStateCancelled ||
-               pan.state == UIGestureRecognizerStateFailed) {
-        self.lookActive = NO;
-        self.lookVector = CGPointZero;
-        // Recenter, then release ownership so a controller's right
-        // stick (or DuoKit's) drives again.
-        __atomic_store_n(rightStickPtr(), 128u | (128u << 8) | 0x10000u, __ATOMIC_RELAXED);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (!self.lookActive)
-                __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
-        });
-    }
+    // Own overlay is the only touch writer (DuoKit pad hidden):
+    // publish held bits every frame so nothing can drop them.
+    __atomic_store_n(buttonsPtr(), hidden ? 0 : self.overlay.heldBits,
+                     __ATOMIC_RELAXED);
+    BOOL la = !hidden && self.overlay.leftActive;
+    BOOL ra = !hidden && self.overlay.rightActive;
+    [self writeStick:leftStickPtr() vector:self.overlay.leftVector
+              active:la wasActive:&_leftWasActive];
+    [self writeStick:rightStickPtr() vector:self.overlay.rightVector
+              active:ra wasActive:&_rightWasActive];
 }
 @end
 static GowTouchExtras *g_extras = nil;
 static void installTouchExtras(void) {
     if (g_extras) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (g_extras) return;
-        UIWindow *win = nil;
         UIWindowScene *scene = nil;
         for (UIScene *s in [UIApplication sharedApplication].connectedScenes)
-            if ([s isKindOfClass:[UIWindowScene class]]) {
+            if ([s isKindOfClass:[UIWindowScene class]])
                 scene = (UIWindowScene *)s;
-                for (UIWindow *w in scene.windows) if (w.isKeyWindow) win = w;
-                if (!win) win = scene.windows.firstObject;
-            }
-        if (!win || !scene) {
-            // No window yet (rotation/handover still settling): keep
-            // retrying instead of giving up, or L3/R3 + finger look
-            // never install for the whole session.
+        if (!scene) {
             static int attempts = 0;
-            if (++attempts <= 30) installTouchExtras();
+            if (++attempts <= 60) installTouchExtras();
             return;
         }
         GowTouchExtras *extras = [GowTouchExtras new];
         extras.window = [[GowExtrasWindow alloc] initWithWindowScene:scene];
         extras.window.backgroundColor = [UIColor clearColor];
-        extras.window.windowLevel = UIWindowLevelNormal + 2;
-        extras.window.rootViewController = [GowLandscapeVC new]; // game stays horizontal
+        extras.window.opaque = NO;
+        // Far above the game/DuoKit windows (the old +2 extras window
+        // never showed on device), below alerts/status bar. Hit
+        // testing passes through except on controls.
+        extras.window.windowLevel = 500;
+        extras.window.rootViewController = [GowLandscapeVC new];
         extras.window.rootViewController.view.backgroundColor = [UIColor clearColor];
-        extras.window.rootViewController.view.userInteractionEnabled = NO;
-        extras.l3 = [extras padButton:@"L3" bit:(1u << 1)];
-        extras.r3 = [extras padButton:@"R3" bit:(1u << 2)];
-        [extras.window addSubview:extras.l3];
-        [extras.window addSubview:extras.r3];
+        extras.window.rootViewController.view.opaque = NO;
+        extras.overlay = [[GowOverlayView alloc]
+            initWithFrame:extras.window.bounds];
+        extras.overlay.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [extras.window.rootViewController.view addSubview:extras.overlay];
+        extras.window.overlay = extras.overlay;
         [extras.window setHidden:NO];
-        UIPanGestureRecognizer *pan =
-            [[UIPanGestureRecognizer alloc] initWithTarget:extras action:@selector(lookPan:)];
-        pan.delegate = extras;
-        pan.cancelsTouchesInView = NO;
-        pan.delaysTouchesBegan = NO;
-        pan.maximumNumberOfTouches = 1;
-        [win addGestureRecognizer:pan];
         extras.link = [CADisplayLink displayLinkWithTarget:extras selector:@selector(tick)];
         [extras.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
         g_extras = extras;
@@ -1340,15 +1507,13 @@ static void lockGameplayToLandscape(void) {
 }
 
 static void doHandOver(BOOL autoPlay) {
-    // Re-pin DuoKit's pad mode right before it reads settings:
-    // 1 = Always On, 2 = Hidden (never 0/Auto, which can hide the
-    // controls in gameplay when a controller is detected).
-    [defs() setInteger:([defs() boolForKey:@"GOW.touchHidden"] ? 2 : 1)
-                forKey:@"DK5.touchMode"];
+    // DuoKit's pad stays hidden; the shell's own overlay (installed
+    // below) is the in-game controls.
+    [defs() setInteger:2 forKey:@"DK5.touchMode"];
     [defs() synchronize];
     [g_shellWindow setHidden:YES]; g_shellWindow = nil;
     if (g_next) g_next(g_delegate, g_cmd);   // DuoKit startMenu (stock setup)
-    installTouchExtras(); // L3/R3 + finger look over the DuoKit pad
+    installTouchExtras(); // shell own full PS2 overlay
     if (autoPlay) {
         // Auto-tap Play in the stock menu; if not found it stays as fallback.
         for (int i = 1; i <= 10; i++) {
