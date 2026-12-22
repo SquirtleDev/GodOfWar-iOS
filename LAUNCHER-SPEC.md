@@ -123,3 +123,27 @@ until next CI run + install.
 - Not device-verified yet: L3/R3 bits vs DuoKit button rewrites,
   finger-look feel/sensitivity and camera direction, landscape
   lock against DuoKit/SDL controllers, editor D-pad on device.
+
+## Finger look removes right stick, editor landscape-only (2026-12-21 night)
+
+- Finger look On removes the right joystick everywhere: hidden in
+  the Touch Layout editor (top bar says so; R3 stays for rage) and
+  in game, where the shell hides DuoKit's rightmost DKStick view
+  (~4x/sec re-assert, since DuoKit may unhide/rebuild its pad) and
+  disables its touches. Left stick stays for movement. Finger look
+  Off brings the stick back in the editor at its saved position and
+  unhides exactly the in-game stick the shell hid. Swipe area now
+  also covers the removed stick's lower-right zone, below the face
+  buttons. (DuoKit also has an undocumented DK5.look switch; not
+  used, to avoid double-driving the right stick.)
+- Touch Layout is landscape only, no portrait layout: opening it
+  from portrait forces the phone horizontal (landscape orientation
+  mask + scene geometry request) and the editor is revealed only
+  once rotated; portrait touch defaults deleted. Closing returns
+  to the start menu without forcing portrait; the menu itself
+  still supports portrait + landscape.
+- Gameplay stays locked horizontal for the whole session
+  (CONTINUE lock + presented-menu patching, unchanged); the
+  L3/R3/finger-look extras window root VC is landscape-only too.
+- Not device-verified yet: DKStick hiding against DuoKit pad
+  rebuilds, forced rotation from portrait into the editor.

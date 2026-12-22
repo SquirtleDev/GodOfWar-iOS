@@ -64,6 +64,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 @property(nonatomic, strong) NSMutableArray<UIView *> *touchControls;
 @property(nonatomic, strong) UISwitch *touchShowSwitch;
 @property(nonatomic, strong) UILabel *touchShowLabel;
+@property(nonatomic) BOOL touchEditorOpen; // landscape-only while YES
 @end
 
 @implementation GowShellVC
@@ -101,11 +102,35 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 }
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    // Start menu: portrait + landscape. Touch Layout: landscape only,
+    // there is no portrait control layout. Gameplay locks landscape
+    // at CONTINUE (lockGameplayToLandscape) and never unlocks.
+    if (self.touchEditorOpen) return UIInterfaceOrientationMaskLandscape;
     return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+- (void)requestLandscape {
+    [self setNeedsUpdateOfSupportedInterfaceOrientations];
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene *scene = self.view.window.windowScene;
+        if (scene) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc]
+                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+            [scene requestGeometryUpdateWithPreferences:prefs errorHandler:nil];
+        }
+    }
 }
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     [self layoutPanels];
+    // Editor appears only in landscape: opening it from portrait
+    // forces rotation first, so a portrait layout is never shown.
+    if (self.touchEditorOpen && self.touchEditor.hidden &&
+        CGRectGetWidth(self.view.bounds) > CGRectGetHeight(self.view.bounds)) {
+        [self syncTouchEditor];
+        self.touchEditor.hidden = NO;
+        [self.view bringSubviewToFront:self.touchEditor];
+    }
     [self layoutTouchEditor];
 }
 - (void)layoutPanels {
@@ -274,11 +299,17 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (void)continueTapped { [self applySettings]; if (self.onContinue) self.onContinue(); }
 - (void)touchLayout {
     // Edit mode only: show the PS2 controls in the shell. This must
-    // never hand over to DuoKit or start the game.
-    [self syncTouchEditor];
-    self.touchEditor.hidden = NO;
-    [self.view bringSubviewToFront:self.touchEditor];
-    [self layoutTouchEditor];
+    // never hand over to DuoKit or start the game. Landscape only:
+    // from portrait this forces the phone horizontal first and the
+    // editor is revealed by viewWillLayoutSubviews once rotated.
+    self.touchEditorOpen = YES;
+    [self requestLandscape];
+    if (CGRectGetWidth(self.view.bounds) > CGRectGetHeight(self.view.bounds)) {
+        [self syncTouchEditor];
+        self.touchEditor.hidden = NO;
+        [self.view bringSubviewToFront:self.touchEditor];
+        [self layoutTouchEditor];
+    }
 }
 - (void)addDisc {
     UIDocumentPickerViewController *picker =
@@ -479,7 +510,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
     else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
     else if ([key isEqualToString:@"touch"]) [self setTouchHidden:!on];
-    else if ([key isEqualToString:@"fingerlook"]) [defs() setBool:on forKey:@"GOW.fingerLook"];
+    else if ([key isEqualToString:@"fingerlook"]) { [defs() setBool:on forKey:@"GOW.fingerLook"]; [self syncTouchEditor]; }
     else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
     else if ([key isEqualToString:@"framegen"]) [defs() setBool:on forKey:@"DK5.frameGeneration"];
@@ -543,10 +574,19 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 - (void)syncTouchEditor {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     self.touchShowSwitch.on = !hidden;
-    BOOL portrait = CGRectGetWidth(self.view.bounds) < CGRectGetHeight(self.view.bounds);
-    self.touchShowLabel.text = hidden ? (portrait ? @"Hidden in game" : @"Controls hidden in game")
-                                      : (portrait ? @"Show in game" : @"Show controls in game");
+    self.touchShowLabel.text = hidden ? @"Controls hidden in game" : @"Show controls in game";
     self.touchContainer.alpha = hidden ? 0.30 : 1.0;
+    // Finger look replaces the right joystick: with it on, the right
+    // stick is removed from the editor (and hidden in game, see
+    // GowTouchExtras). R3 stays for rage. Turning finger look off
+    // brings the stick back at its saved position.
+    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
+    for (UIView *c in self.touchControls)
+        if ([c.accessibilityIdentifier isEqualToString:@"rstick"]) c.hidden = fingerLook;
+    UILabel *sub = [self.touchTopBar viewWithTag:77];
+    if (sub) sub.text = fingerLook
+        ? @"Finger look on: right stick removed, swipe to look. Drag controls to move them."
+        : @"Drag controls to move them. The game does not start here.";
 }
 - (UIView *)touchControl:(NSString *)name title:(NSString *)title size:(CGSize)size shape:(NSString *)shape {
     UIView *c = [UIView new];
@@ -642,18 +682,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     return c;
 }
 - (NSDictionary *)touchDefaults {
-    // Normalized centers in the editor area. Portrait spreads the
-    // shoulder/face/select-start clusters wider so nothing overlaps.
-    BOOL portrait = CGRectGetWidth(self.view.bounds) < CGRectGetHeight(self.view.bounds);
-    if (portrait) return @{
-        @"L2": @[@0.11, @0.08], @"L1": @[@0.30, @0.08],
-        @"R1": @[@0.70, @0.08], @"R2": @[@0.89, @0.08],
-        @"dpad": @[@0.17, @0.34], @"lstick": @[@0.24, @0.72], @"L3": @[@0.10, @0.72], @"R3": @[@0.90, @0.72],
-        @"rstick": @[@0.76, @0.72],
-        @"triangle": @[@0.825, @0.30], @"square": @[@0.72, @0.44],
-        @"circle": @[@0.93, @0.44], @"cross": @[@0.825, @0.58],
-        @"select": @[@0.38, @0.90], @"start": @[@0.62, @0.90],
-    };
+    // Normalized centers in the editor area. Landscape only: the
+    // editor forces horizontal and has no portrait layout.
     return @{
         @"L2": @[@0.07, @0.10], @"L1": @[@0.17, @0.10],
         @"R1": @[@0.83, @0.10], @"R2": @[@0.93, @0.10],
@@ -763,11 +793,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     CGFloat cy = CGRectGetMaxY(self.touchTopBar.frame) + 6;
     CGFloat ch = CGRectGetMinY(self.touchBottomBar.frame) - 6 - cy;
     self.touchContainer.frame = CGRectMake(0, cy, CGRectGetWidth(b), MAX(ch, 120));
-    UILabel *sub = [self.touchTopBar viewWithTag:77];
-    sub.text = CGRectGetWidth(b) < CGRectGetHeight(b)
-        ? @"Drag controls to move them."
-        : @"Drag controls to move them. The game does not start here.";
-    [self syncTouchEditor];
+    [self syncTouchEditor]; // also sets the top-bar subtitle
     NSDictionary *defaults = [self touchDefaults];
     for (UIView *c in self.touchControls) {
         NSString *saved = [defs() stringForKey:[@"GOW.touchLayout." stringByAppendingString:c.accessibilityIdentifier]];
@@ -806,7 +832,12 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     [defs() synchronize];
     [self layoutTouchEditor];
 }
-- (void)closeTouchEditor { self.touchEditor.hidden = YES; }
+- (void)closeTouchEditor {
+    self.touchEditor.hidden = YES;
+    self.touchEditorOpen = NO;
+    // Start menu may rotate again; do not force it back to portrait.
+    [self setNeedsUpdateOfSupportedInterfaceOrientations];
+}
 @end
 
 // ---- FPS/RAM overlay in game ----
@@ -863,7 +894,16 @@ static void installHUD(void) {
 // (never on the sticks/buttons at the edges), does not cancel touches,
 // and drives the right stick by swipe distance; releasing recenters
 // and hands the stick back to a controller. Both read their settings
-// live: GOW.touchHidden hides L3/R3, GOW.fingerLook gates the swipe.
+// live: GOW.touchHidden hides L3/R3, GOW.fingerLook gates the swipe
+// and removes DuoKit's right DKStick from the screen (editor too).
+@interface GowLandscapeVC : UIViewController
+@end
+@implementation GowLandscapeVC
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
+@end
 @interface GowExtrasWindow : UIWindow
 @end
 @implementation GowExtrasWindow
@@ -884,6 +924,8 @@ static void installHUD(void) {
 @property(nonatomic) BOOL lookActive;
 @property(nonatomic) CGPoint lookVector; // -1..1 right-stick deflection
 @property(nonatomic) CGSize lastSize;
+@property(nonatomic, weak) UIView *hiddenRightStick; // DuoKit DKStick we hid
+@property(nonatomic) NSInteger tickCount;
 @end
 @implementation GowTouchExtras
 - (UIButton *)padButton:(NSString *)title bit:(uint32_t)bit {
@@ -934,10 +976,54 @@ static void installHUD(void) {
     self.l3.center = [self editorCenter:@"L3" fallback:CGPointMake(0.185, 0.80) size:size];
     self.r3.center = [self editorCenter:@"R3" fallback:CGPointMake(0.83, 0.88) size:size];
 }
+- (void)enforceRightStickRemoved {
+    // Finger look on = no right joystick in game. DuoKit's pad is a
+    // closed framework, but its sticks are DKStick views in the game
+    // window: hide the rightmost one (left stick stays for movement)
+    // and re-assert, since DuoKit may unhide/rebuild its pad.
+    // Finger look off = give back exactly the stick we hid.
+    BOOL fingerLook = [defs() boolForKey:@"GOW.fingerLook"];
+    if (!fingerLook) {
+        if (self.hiddenRightStick) {
+            self.hiddenRightStick.hidden = NO;
+            self.hiddenRightStick.userInteractionEnabled = YES;
+            self.hiddenRightStick = nil;
+        }
+        return;
+    }
+    Class stickClass = objc_getClass("DKStick");
+    if (!stickClass) return;
+    UIView *rightmost = nil;
+    CGFloat bestX = -1;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w == self.window) continue; // our L3/R3 window
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+            while (stack.count) {
+                UIView *x = stack.lastObject; [stack removeLastObject];
+                if ([x isKindOfClass:stickClass]) {
+                    CGPoint center = [x.superview convertPoint:x.center toView:w];
+                    if (center.x > CGRectGetWidth(w.bounds) / 2 && center.x > bestX) {
+                        bestX = center.x; rightmost = x;
+                    }
+                }
+                [stack addObjectsFromArray:x.subviews];
+            }
+        }
+    }
+    if (rightmost) {
+        rightmost.hidden = YES;
+        rightmost.userInteractionEnabled = NO;
+        self.hiddenRightStick = rightmost;
+    }
+}
 - (void)tick {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     self.l3.hidden = hidden;
     self.r3.hidden = hidden;
+    // Hierarchy walk is cheap but not free: re-assert ~4x/sec.
+    if ((self.tickCount++ % 15) == 0) [self enforceRightStickRemoved];
     [self layoutButtons];
     if (self.heldBits) [self writeHeld];
     if (self.lookActive) {
@@ -955,9 +1041,12 @@ static void installHUD(void) {
     UIView *win = gr.view;
     CGPoint pt = [touch locationInView:win];
     CGFloat w = CGRectGetWidth(win.bounds), h = CGRectGetHeight(win.bounds);
-    // Empty middle of the screen only: sticks, D-pad and face buttons
-    // live at the edges and keep their touches untouched.
-    return pt.x > w * 0.30 && pt.x < w * 0.70 && pt.y > h * 0.12 && pt.y < h * 0.88;
+    // Empty middle of the screen, plus the zone the removed right
+    // stick used to occupy (lower right, below the face buttons).
+    // Left stick, D-pad and face buttons keep their touches.
+    if (pt.y <= h * 0.12 || pt.y >= h * 0.92) return NO;
+    if (pt.x > w * 0.30 && pt.x < w * 0.70) return YES;
+    return pt.x >= w * 0.70 && pt.x < w * 0.88 && pt.y > h * 0.72;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gr
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
@@ -1006,7 +1095,7 @@ static void installTouchExtras(void) {
         extras.window = [[GowExtrasWindow alloc] initWithWindowScene:scene];
         extras.window.backgroundColor = [UIColor clearColor];
         extras.window.windowLevel = UIWindowLevelNormal + 2;
-        extras.window.rootViewController = [UIViewController new];
+        extras.window.rootViewController = [GowLandscapeVC new]; // game stays horizontal
         extras.window.rootViewController.view.backgroundColor = [UIColor clearColor];
         extras.window.rootViewController.view.userInteractionEnabled = NO;
         extras.l3 = [extras padButton:@"L3" bit:(1u << 1)];
