@@ -1,0 +1,65 @@
+# Upload this file to the PRIVATE repo as .github/workflows/build-gow-ios.yml
+# Disc + assets come from private Drive; IPA returns to private Drive.
+# No artifacts, no releases: everything here is game-derived.
+name: Build God of War iOS IPA (macos-15 fallback)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: gow-ios
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Disk + toolchain
+        run: |
+          df -h / "$RUNNER_TEMP" | tail -2
+          xcodebuild -version | head -1
+          brew install cmake ninja sdl2 bash rsync
+      - name: Fetch assets + disc from private Drive
+        run: |
+          python3 scripts/drive.py download "${{ secrets.DRIVE_ASSETS_FILE_ID }}" "$RUNNER_TEMP/gow-ios-assets.zip" \
+            51171de2667f9fb2b5d8cf352862284ce5a86b50040df76ce34a08844abfe0c8 1899486
+          mkdir -p "$RUNNER_TEMP/assets" "$RUNNER_TEMP/disc"
+          unzip -q "$RUNNER_TEMP/gow-ios-assets.zip" -d "$RUNNER_TEMP/assets"
+          python3 scripts/drive.py download "${{ secrets.DRIVE_ISO_FILE_ID }}" "$RUNNER_TEMP/disc/God of War (USA).iso" \
+            0a41e19fae36ec8bd1f2a36d4ea42f120f525973d19b6d548eae792d1a15a338 8522792960
+      - name: Stamp build number (version stays 1.0)
+        run: |
+          python3 - "$RUNNER_TEMP/assets/stage/game.plist" "$GITHUB_RUN_NUMBER" <<'PY'
+          import plistlib, sys
+          p, build = sys.argv[1], sys.argv[2]
+          meta = plistlib.load(open(p, "rb")); meta["Build"] = build
+          assert meta["Version"] == "1.0" and meta["Resolution"] == 2 and not meta["FrameGeneration"]
+          plistlib.dump(meta, open(p, "wb")); print("stage:", meta)
+          PY
+      - name: Inject Phase 2 shell
+        run: python3 scripts/apply_shell.py "$RUNNER_TEMP/assets" "$GITHUB_WORKSPACE"
+      - name: Convert (DuoKit, A15-patched, upstream pinned)
+        run: |
+          bash "$RUNNER_TEMP/assets/duokit/convert.sh" \
+            --iso "$RUNNER_TEMP/disc/God of War (USA).iso" \
+            --id godofwar \
+            --stage "$RUNNER_TEMP/assets/stage" \
+            --ipa "$RUNNER_TEMP/disc/GodOfWar.ipa" \
+            --library-folder "$RUNNER_TEMP/disc" \
+            --workspace "$RUNNER_TEMP/NFS-iOS" \
+            --jobs 3
+      - name: Verify IPA (no disc inside, icon + version present)
+        run: |
+          ls -lh "$RUNNER_TEMP/disc/GodOfWar.ipa"
+          unzip -l "$RUNNER_TEMP/disc/GodOfWar.ipa" | grep -E "AppIcon1024|Game.plist|DuoKit.framework/DuoKit|ps2run$" 
+          if unzip -l "$RUNNER_TEMP/disc/GodOfWar.ipa" | grep -qi "\.iso"; then echo "DISC INSIDE IPA - STOP"; exit 1; fi
+          shasum -a 256 "$RUNNER_TEMP/disc/GodOfWar.ipa"
+      - name: Upload IPA to private Drive
+        run: |
+          python3 scripts/drive.py upload "$RUNNER_TEMP/disc/GodOfWar.ipa" "GodOfWar-1.0-build${GITHUB_RUN_NUMBER}.ipa"
