@@ -73,13 +73,14 @@ grep -q "GOD OF WAR" "$REPO/host/gowshell.mm" || fail "GowShell copy bad"
 python3 - "$REPO/cmake/ios-app.cmake" <<'PYEOF'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-# GowShell uses CTFontManagerRegisterGraphicsFont + UTTypeItem; neither
-# framework is in DuoKit's link list, so the iOS link would fail.
+# GowShell uses CTFontManagerRegisterGraphicsFont + UTTypeItem +
+# AVAudioSession; none is in DuoKit's link list, so the iOS link
+# would fail without them.
 if "UniformTypeIdentifiers" not in t:
     old = '"-framework CoreHaptics"'
     assert t.count(old) == 1, "ios-app.cmake framework anchor moved"
-    p.write_text(t.replace(old, '"-framework CoreText" "-framework UniformTypeIdentifiers" ' + old))
-print("ios-app.cmake: CoreText + UniformTypeIdentifiers linked")
+    p.write_text(t.replace(old, '"-framework CoreText" "-framework UniformTypeIdentifiers" "-framework AVFoundation" ' + old))
+print("ios-app.cmake: CoreText + UniformTypeIdentifiers + AVFoundation linked")
 PYEOF
 '''
 elif "GOW_SHELL_REFRESH" not in t:
@@ -234,6 +235,92 @@ if "GOW_ASPECT_MODES" not in t:
 print("system.cpp: game aspect floats follow selector (Hor+ FOV per mode)")
 PYEOF
 '''
+
+if "GOW_PERF" not in t:
+    inject += r"""# GOW_PERF: heat/frame-drop engine tuning (2026-12-30).
+# wire.cpp (PCSX2 GS): FIFO present instead of mailbox (mailbox
+# renders frames that get thrown away = heat), vsync queue 1,
+# duplicate-frame skip on, shader cache on (metallib is compiled
+# at build time; the cache keeps pipeline state across launches),
+# OSD indicators off, texture preloading Partial on Cool / Full
+# otherwise, trilinear off on Cool. Profile comes from
+# Documents/gow-perf.txt, which the shell writes at launch.
+# window.cpp (host pacing/audio): wait_until no longer spin-yields
+# the last 2ms of every frame (a full core at 60Hz = heat); it
+# sleeps to 0.25ms before the edge. Audio steer target 90->75ms
+# (shell matches the iOS IO buffer to the 1024-frame SDL block).
+python3 - "$REPO" <<'PYEOF'
+import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+wire = repo / "runtime/src/gs/pcsx2/wire.cpp"
+t = wire.read_text()
+if "GOW_PERF" not in t:
+    anchor = "FixSettings g_fixes;\n"
+    assert t.count(anchor) == 1, "wire.cpp g_fixes anchor moved (perf)"
+    helper = r'''
+// GOW_PERF: 0 cool, 1 balanced, 2 quality (Documents/gow-perf.txt).
+static int gow_perf_profile() {
+    static int profile = -1;
+    if (profile < 0) {
+        profile = 1;
+        if (const char *home = std::getenv("HOME")) {
+            char path[1024];
+            std::snprintf(path, sizeof path, "%s/Documents/gow-perf.txt", home);
+            if (std::FILE *f = std::fopen(path, "r")) {
+                char buf[64] = {};
+                if (std::fgets(buf, sizeof buf, f)) {
+                    if (std::strstr(buf, "cool")) profile = 0;
+                    else if (std::strstr(buf, "quality")) profile = 2;
+                }
+                std::fclose(f);
+            }
+        }
+    }
+    return profile;
+}
+static void gow_apply_perf(Pcsx2Config::GSOptions &gs) {
+    const int profile = gow_perf_profile();
+    gs.DisableMailboxPresentation = true; // FIFO: no thrown-away frames
+    gs.VsyncQueueSize = 1;
+    gs.SkipDuplicateFrames = true;
+    gs.DisableShaderCache = false;
+    gs.OsdShowIndicators = false;
+    gs.TexturePreloading = profile == 0 ? TexturePreloadingLevel::Partial
+                                        : TexturePreloadingLevel::Full;
+    if (profile == 0) {
+        gs.TriFilter = TriFiltering::Off;
+        gs.Dithering = 0;
+    }
+}
+'''
+    t = t.replace(anchor, anchor + helper, 1)
+    old = "\tEmuConfig.GS.FXAA = false;\n"
+    assert t.count(old) == 1, "wire.cpp FXAA anchor moved (perf)"
+    t = t.replace(old, old + "\tgow_apply_perf(EmuConfig.GS); // GOW_PERF\n", 1)
+    old_scale = "\tnext.TexturePreloading = std::min(next.TexturePreloading, GSConfig.TexturePreloading);\n"
+    assert t.count(old_scale) == 1, "wire.cpp set_scale anchor moved (perf)"
+    t = t.replace(old_scale, old_scale + "\tgow_apply_perf(next); // GOW_PERF: keep tuning across scale changes\n", 1)
+    wire.write_text(t)
+print("wire.cpp: FIFO present, vsync queue 1, shader cache on, profile texture/trilinear")
+window = repo / "host/window.cpp"
+t = window.read_text()
+if "GOW_PERF" not in t:
+    old_wait = '''        if (left_ms > 2.0) SDL_Delay(static_cast<Uint32>(left_ms - 1.5));
+        else std::this_thread::yield();'''
+    assert t.count(old_wait) == 1, "window.cpp wait_until anchor moved (perf)"
+    t = t.replace(old_wait, '''        // GOW_PERF: sleep instead of spin-yielding the last 2ms of
+        // every frame (that was a full core burning at 60Hz).
+        if (left_ms > 0.35)
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(left_ms - 0.25));
+        else
+            std::this_thread::yield();''', 1)
+    old_steer = "constexpr double kSteerMs = 90.0;"
+    assert t.count(old_steer) == 1, "window.cpp kSteerMs anchor moved (perf)"
+    t = t.replace(old_steer, "constexpr double kSteerMs = 75.0; // GOW_PERF: shell matches iOS IO buffer to the SDL block", 1)
+    window.write_text(t)
+print("window.cpp: no-spin frame pacing, audio steer 75ms")
+PYEOF
+"""
 if "GOW_PREFLIGHT" not in t:
     # Fail fast on shell compile errors (runs #7/#8 burned ~14 min in
     # Convert before dying on GowShell.mm), and surface the real error
