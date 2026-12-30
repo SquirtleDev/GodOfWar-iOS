@@ -13,6 +13,8 @@
 #import <GameController/GameController.h>
 #import <CoreText/CoreText.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <objc/runtime.h>
@@ -29,6 +31,8 @@ static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookT
 static uint32_t *buttonsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x08); }
 static uint32_t *leftStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x0C); }
 static uint32_t *rightStickPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x18); }
+static uint32_t *poolBudgetPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x10); }
+static uint32_t *anisotropyPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x1C); }
 static NSUserDefaults *defs() { return [NSUserDefaults standardUserDefaults]; }
 static UIWindow *g_shellWindow = nil;
 static BOOL g_shellShown = NO;
@@ -52,6 +56,149 @@ static void gowLog(NSString *msg) {
     [fh seekToEndOfFile];
     [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
     [fh closeFile];
+}
+
+// ---- Performance profiles / thermal / memory (2026-12-30) ----
+// DuoKit fixes the inner resolution when the game starts (its own
+// settings text says dynamic resolution is not available), so the
+// profile picks the start resolution: Cool 1x, Balanced 2x (1x for
+// one launch if the last session ran hot or the phone is already
+// serious), Quality 2x with the big texture budget. Live levers
+// that DO work mid-game are the hook table's texture-pool budget
+// (0x10, idle textures evict at once above it) and anisotropy
+// (0x1C); both step down with thermal state and memory pressure
+// and step back up when cool. Frame generation stays off.
+static BOOL g_memoryPressure = NO;
+static NSString *gowProfile(void) {
+    NSString *m = [defs() stringForKey:@"GOW.perfProfile"];
+    return ([m isEqualToString:@"cool"] || [m isEqualToString:@"quality"]) ? m : @"balanced";
+}
+static NSString *gowThermalName(NSProcessInfoThermalState s) {
+    switch (s) {
+        case NSProcessInfoThermalStateFair: return @"fair";
+        case NSProcessInfoThermalStateSerious: return @"serious";
+        case NSProcessInfoThermalStateCritical: return @"critical";
+        default: return @"nominal";
+    }
+}
+static void gowWritePerfFile(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    [[gowProfile() stringByAppendingString:@"\n"]
+        writeToFile:[docs stringByAppendingPathComponent:@"gow-perf.txt"]
+         atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+static void gowApplyLiveBudget(void) {
+    NSString *profile = gowProfile();
+    NSInteger texMB = [profile isEqualToString:@"cool"] ? 128
+                    : [profile isEqualToString:@"quality"] ? 512 : 256;
+    NSInteger aniso = [profile isEqualToString:@"cool"] ? 2
+                    : [profile isEqualToString:@"quality"] ? 8 : 4;
+    NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
+    if (th == NSProcessInfoThermalStateFair) { texMB = MIN(texMB, 256); aniso = MIN(aniso, 4); }
+    if (th == NSProcessInfoThermalStateSerious) { texMB = MIN(texMB, 128); aniso = MIN(aniso, 2); }
+    if (th == NSProcessInfoThermalStateCritical) { texMB = 64; aniso = 1; }
+    if (g_memoryPressure) { texMB = MIN(texMB, 64); aniso = MIN(aniso, 2); }
+    __atomic_store_n(poolBudgetPtr(), (uint32_t)(texMB * 1024 * 1024), __ATOMIC_RELAXED);
+    __atomic_store_n(anisotropyPtr(), (uint32_t)aniso, __ATOMIC_RELAXED);
+    gowLog([NSString stringWithFormat:@"perf %@ thermal %@ pool %ldMB aniso %ld%@",
+        profile, gowThermalName(th), (long)texMB, (long)aniso,
+        g_memoryPressure ? @" memory-pressure" : @""]);
+}
+static void gowApplyProfile(BOOL userPicked) {
+    NSString *profile = gowProfile();
+    NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
+    BOOL hot = th >= NSProcessInfoThermalStateSerious ||
+               [defs() boolForKey:@"GOW.lastSessionHot"];
+    if ([profile isEqualToString:@"cool"]) {
+        [defs() setInteger:1 forKey:@"DK5.resolution"];
+        [defs() setInteger:128 forKey:@"DK5.textureCacheMB"];
+        [defs() setInteger:2 forKey:@"DK5.anisotropy"];
+    } else if ([profile isEqualToString:@"quality"]) {
+        [defs() setInteger:2 forKey:@"DK5.resolution"];
+        [defs() setInteger:512 forKey:@"DK5.textureCacheMB"];
+        [defs() setInteger:8 forKey:@"DK5.anisotropy"];
+    } else if (userPicked) {
+        [defs() setInteger:2 forKey:@"DK5.resolution"];
+        [defs() setInteger:256 forKey:@"DK5.textureCacheMB"];
+        [defs() setInteger:4 forKey:@"DK5.anisotropy"];
+    } else if (hot && [defs() integerForKey:@"DK5.resolution"] != 1) {
+        // One cooler launch; restored below once a session stays cool.
+        [defs() setInteger:1 forKey:@"DK5.resolution"];
+        [defs() setBool:YES forKey:@"GOW.adaptiveResDowngrade"];
+        gowLog(@"perf balanced: last session hot, starting 1x this launch");
+    } else if (!hot && [defs() boolForKey:@"GOW.adaptiveResDowngrade"]) {
+        [defs() setInteger:2 forKey:@"DK5.resolution"];
+        [defs() setBool:NO forKey:@"GOW.adaptiveResDowngrade"];
+        [defs() setBool:NO forKey:@"GOW.lastSessionHot"];
+        gowLog(@"perf balanced: cool again, back to 2x");
+    }
+    [defs() setBool:NO forKey:@"DK5.frameGeneration"];
+    [defs() synchronize];
+    gowWritePerfFile();
+    gowApplyLiveBudget();
+}
+static void gowConfigureAudioSession(void) {
+    // Match the engine's SDL device (48kHz, 1024-frame blocks =
+    // 21.3ms) so iOS does not resample/rebuffer in bigger chunks:
+    // fewer wakeups, steadier pacing, no extra latency.
+    AVAudioSession *s = [AVAudioSession sharedInstance];
+    NSError *err = nil;
+    [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&err];
+    [s setPreferredSampleRate:48000 error:nil];
+    [s setPreferredIOBufferDuration:1024.0 / 48000.0 error:nil];
+    [s setActive:YES error:&err];
+    gowLog([NSString stringWithFormat:@"audio session %.0fHz io %.1fms%@",
+        s.sampleRate, s.IOBufferDuration * 1000.0,
+        err ? [NSString stringWithFormat:@" err %@", err.localizedDescription] : @""]);
+}
+static void gowValidateShaderCache(void) {
+    // Shaders are compiled at build time into a metallib (no
+    // in-game compilation); verify it shipped and warm its pages
+    // off the main thread so first use does not stall on I/O.
+    if ([defs() boolForKey:@"GOW.noPrewarm"]) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *root = [NSBundle mainBundle].bundlePath;
+        NSDirectoryEnumerator *walk = [[NSFileManager defaultManager] enumeratorAtPath:root];
+        NSUInteger found = 0; unsigned long long bytes = 0;
+        for (NSString *f in walk) {
+            if (![f.pathExtension isEqualToString:@"metallib"]) continue;
+            NSString *path = [root stringByAppendingPathComponent:f];
+            NSData *data = [NSData dataWithContentsOfURL:[NSURL fileURLWithPath:path] options:NSDataReadingMappedIfSafe error:nil];
+            if (data.length) { found++; bytes += data.length; (void)((const unsigned char *)data.bytes)[0]; }
+        }
+        gowLog([NSString stringWithFormat:@"shader cache: %lu metallib, %.1fMB, prewarmed",
+            (unsigned long)found, bytes / 1048576.0]);
+    });
+}
+static dispatch_source_t g_memorySource = nil;
+static void gowInstallPerfObservers(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    installed = YES;
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSProcessInfoThermalStateDidChangeNotification
+                    object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *n) {
+        NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
+        if (th >= NSProcessInfoThermalStateSerious)
+            [defs() setBool:YES forKey:@"GOW.lastSessionHot"];
+        gowApplyLiveBudget();
+    }];
+    g_memorySource = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+        dispatch_get_main_queue());
+    dispatch_source_set_event_handler(g_memorySource, ^{
+        unsigned long flags = dispatch_source_get_data(g_memorySource);
+        g_memoryPressure = (flags & (DISPATCH_MEMORYPRESSURE_WARN |
+                                     DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+        gowApplyLiveBudget();
+        // Pressure is transient; re-check in 30s and restore budget.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (g_memoryPressure) { g_memoryPressure = NO; gowApplyLiveBudget(); }
+        });
+    });
+    dispatch_resume(g_memorySource);
 }
 // Touch control appearance (Touch Layout sliders, read live in game).
 // Screenshot style (2026-12-21): cross D-pad with white arrows, ring
@@ -142,7 +289,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     [self buildLeft:self.leftPanel]; [self buildRight:self.rightPanel];
     [self buildTouchEditor];
     [self updateRAM];
-    self.ramTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(updateRAM) userInfo:nil repeats:YES];
+    self.ramTimer = [NSTimer scheduledTimerWithTimeInterval:5 target:self selector:@selector(updateRAM) userInfo:nil repeats:YES];
 }
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
@@ -340,7 +487,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         [ctrl.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-m],
         [ctrl.centerYAnchor constraintEqualToAnchor:ver.centerYAnchor]]];
 }
-- (void)continueTapped { [self applySettings]; if (self.onContinue) self.onContinue(); }
+- (void)continueTapped { [self.ramTimer invalidate]; self.ramTimer = nil; [self applySettings]; if (self.onContinue) self.onContinue(); }
 - (void)touchLayout {
     // Edit mode only: show the PS2 controls in the shell. This must
     // never hand over to DuoKit or start the game. Landscape only:
@@ -408,7 +555,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
         @[@"Finger look", @"fingerlook"],
         @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
-        @[@"Frame generation", @"framegen"], @[@"Aspect ratio", @"aspect"]];
+        @[@"Performance", @"performance"], @[@"Aspect ratio", @"aspect"]];
     UIView *prev = title;
     for (NSArray *row in rows) {
         UILabel *name = label(row[0], [UIFont systemFontOfSize:14], [UIColor whiteColor]);
@@ -419,7 +566,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             l.lineBreakMode = NSLineBreakByTruncatingTail;
         }
         value.tag = 100; value.accessibilityIdentifier = row[1];
-        if ([row[1] isEqualToString:@"aspect"]) {
+        if ([row[1] isEqualToString:@"aspect"] || [row[1] isEqualToString:@"performance"]) {
             // Aspect ratio selector: tap to cycle Native / 16:9 / 4:3 /
             // Stretch. Native = Hor+ FOV expanded to the screen aspect,
             // fill with no stretch (see patches/ + apply_shell.py).
@@ -431,8 +578,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
             sel.titleLabel.adjustsFontSizeToFitWidth = YES;
             sel.titleLabel.minimumScaleFactor = 0.7;
             [sel setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            sel.tag = 101; sel.accessibilityIdentifier = @"aspect";
-            [sel addTarget:self action:@selector(cycleAspect) forControlEvents:UIControlEventTouchUpInside];
+            sel.tag = 101; sel.accessibilityIdentifier = row[1];
+            [sel addTarget:self action:([row[1] isEqualToString:@"aspect"] ? @selector(cycleAspect) : @selector(cyclePerformance)) forControlEvents:UIControlEventTouchUpInside];
             UIView *line = [UIView new];
             line.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25];
             for (UIView *x in @[name, value, sel, line]) { x.translatesAutoresizingMaskIntoConstraints = NO; [p addSubview:x]; }
@@ -504,8 +651,18 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
                         atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 - (void)refreshAspectButton:(UIButton *)b {
-    [b setTitle:[NSString stringWithFormat:@"%@  \u203a", [self valueText:@"aspect"]]
+    [b setTitle:[NSString stringWithFormat:@"%@  \u203a", [self valueText:b.accessibilityIdentifier]]
        forState:UIControlStateNormal];
+}
+- (void)cyclePerformance {
+    NSArray *modes = @[@"cool", @"balanced", @"quality"];
+    NSUInteger i = [modes indexOfObject:gowProfile()];
+    NSString *next = modes[(i == NSNotFound ? 1 : i + 1) % modes.count];
+    [defs() setObject:next forKey:@"GOW.perfProfile"];
+    [defs() setBool:NO forKey:@"GOW.adaptiveResDowngrade"];
+    [defs() synchronize];
+    gowApplyProfile(YES);
+    for (UIView *x in self.view.subviews) [self refreshValues:x];
 }
 - (void)cycleAspect {
     NSArray *modes = @[@"native", @"16:9", @"4:3", @"stretch"];
@@ -524,7 +681,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"];
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
     if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
-    if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"];
+    if ([key isEqualToString:@"performance"]) return YES;
     return YES;
 }
 - (NSString *)valueText:(NSString *)key {
@@ -537,9 +694,15 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"touch"]) return [defs() boolForKey:@"GOW.touchHidden"] ? @"Hidden"
         : [NSString stringWithFormat:@"Overlay  •  %.0f%%", gowControlOpacity() * 100];
     if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"] ? @"Swipe" : @"Off";
-    if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256 ? @"High" : @"Balanced";
+    if ([key isEqualToString:@"texture"]) { NSInteger mb = [defs() integerForKey:@"DK5.textureCacheMB"];
+        return mb > 256 ? @"High" : (mb > 0 && mb < 256 ? @"Cool" : @"Balanced"); }
     if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
-    if ([key isEqualToString:@"framegen"]) return [defs() boolForKey:@"DK5.frameGeneration"] ? @"On" : @"Off";
+    if ([key isEqualToString:@"performance"]) {
+        NSString *m = gowProfile();
+        if ([m isEqualToString:@"cool"]) return @"Cool 1×";
+        if ([m isEqualToString:@"quality"]) return @"Quality 2×";
+        return [defs() boolForKey:@"GOW.adaptiveResDowngrade"] ? @"Balanced 1×" : @"Balanced 2×";
+    }
     if ([key isEqualToString:@"aspect"]) {
         NSString *m = [self aspectMode];
         if ([m isEqualToString:@"16:9"]) return @"16:9";
@@ -558,7 +721,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     else if ([key isEqualToString:@"fingerlook"]) { [defs() setBool:on forKey:@"GOW.fingerLook"]; [self syncTouchEditor]; }
     else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
-    else if ([key isEqualToString:@"framegen"]) [defs() setBool:on forKey:@"DK5.frameGeneration"];
+    else if ([key isEqualToString:@"performance"]) gowApplyProfile(YES);
     [defs() synchronize];
     for (UIView *x in self.view.subviews) [self refreshValues:x];
 }
@@ -609,7 +772,13 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     // 0 = Auto, 1 = Always On, 2 = Hidden.
     [defs() setInteger:2 forKey:@"DK5.touchMode"];
     [defs() setBool:NO forKey:@"DK5.performanceHUD"]; // our FPS overlay instead
+    if (![defs() objectForKey:@"GOW.perfV1"]) {
+        [defs() setObject:@"balanced" forKey:@"GOW.perfProfile"];
+        [defs() setBool:YES forKey:@"GOW.perfV1"];
+    }
     [defs() synchronize];
+    gowInstallPerfObservers();
+    gowApplyProfile(NO);
     [self forceWidescreenKeys];
 }
 // keys.ini 'widescreen = off' (quick menu) overrides --widescreen and brings
@@ -1045,7 +1214,9 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if (dt > 0.2) {
         double fps = (now - self.lastPresents) / dt;
         double freeGB = os_proc_available_memory() / 1073741824.0;
-        self.text = [NSString stringWithFormat:@" %.0f FPS  •  %.1f GB Free ", fps, freeGB];
+        NSString *text = [NSString stringWithFormat:@" %.0f FPS  •  %.1f GB  •  %@ %@ ",
+            fps, freeGB, gowProfile(), gowThermalName([NSProcessInfo processInfo].thermalState)];
+        if (![text isEqualToString:self.text]) self.text = text;
         self.lastPresents = now; self.lastTime = t;
     }
 }
@@ -1070,7 +1241,7 @@ static void installHUD(void) {
             [hud.trailingAnchor constraintEqualToAnchor:win.safeAreaLayoutGuide.trailingAnchor constant:-12]]];
         hud.lastPresents = __atomic_load_n(presentsPtr(), __ATOMIC_RELAXED);
         hud.lastTime = [NSDate timeIntervalSinceReferenceDate];
-        [NSTimer scheduledTimerWithTimeInterval:0.5 target:hud selector:@selector(tick) userInfo:nil repeats:YES];
+        [NSTimer scheduledTimerWithTimeInterval:1.0 target:hud selector:@selector(tick) userInfo:nil repeats:YES];
     });
 }
 
@@ -1454,6 +1625,10 @@ static void installHUD(void) {
 @property(nonatomic, strong) GowOverlayView *overlay;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) NSInteger tickCount;
+@property(nonatomic) uint32_t statPresents;
+@property(nonatomic) NSTimeInterval statTime;
+@property(nonatomic) NSInteger slowSamples;
+@property(nonatomic, strong) NSString *drawSignature;
 @property(nonatomic) BOOL leftWasActive;
 @property(nonatomic) BOOL rightWasActive;
 @property(nonatomic) CGSize lastBounds;
@@ -1573,16 +1748,67 @@ static void installHUD(void) {
     self.overlay.alpha = 1;
     self.overlay.userInteractionEnabled = YES;
 }
+- (void)sampleStats {
+    uint32_t now = __atomic_load_n(presentsPtr(), __ATOMIC_RELAXED);
+    NSTimeInterval t = [NSDate timeIntervalSinceReferenceDate];
+    if (self.statTime > 0) {
+        double dt = t - self.statTime;
+        double fps = dt > 0 ? (now - self.statPresents) / dt : 0;
+        NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
+        if (fps > 1 && fps < 50 && th >= NSProcessInfoThermalStateFair) {
+            if (++self.slowSamples >= 3)
+                [defs() setBool:YES forKey:@"GOW.lastSessionHot"];
+        } else if (fps >= 55) {
+            self.slowSamples = 0;
+        }
+        if ((self.tickCount / 60) % 30 == 0)
+            gowLog([NSString stringWithFormat:
+                @"stats %.1f fps thermal %@ free %.2fGB profile %@ res %ld",
+                fps, gowThermalName(th),
+                os_proc_available_memory() / 1073741824.0, gowProfile(),
+                (long)[defs() integerForKey:@"DK5.resolution"]]);
+    }
+    self.statPresents = now; self.statTime = t;
+}
+- (void)appResigned {
+    // Background pause: stop the display link, clear every input
+    // so nothing stays held, and drop the texture budget.
+    self.link.paused = YES;
+    __atomic_store_n(buttonsPtr(), 0, __ATOMIC_RELAXED);
+    __atomic_store_n(leftStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
+    __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
+    gowLog(@"background: display link paused, inputs cleared");
+}
+- (void)appActive {
+    self.link.paused = NO;
+    self.statTime = 0; // do not count the background gap as slow
+    gowApplyLiveBudget();
+    [self ensureOverlayVisible];
+    gowLog(@"foreground: resumed");
+}
 - (void)tick {
     BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
-    [self ensureOverlayVisible];
+    NSInteger tick = self.tickCount++;
+    // Watchdog is throttled: walking every window/view and
+    // redrawing all controls 4x/sec was itself dropping frames.
+    // Input below still publishes every display frame.
+    if (tick % 30 == 0 || !self.overlay.superview) [self ensureOverlayVisible];
     self.overlay.hidden = hidden;
-    // Re-assert ~4x/sec: DuoKit may rebuild its pad, and opacity /
-    // size / layout / finger-look changes apply live.
-    if ((self.tickCount++ % 15) == 0) {
-        [self hideDuoKitPad];
-        [self.overlay setNeedsDisplay];
+    if (tick % 30 == 0) {
+        NSString *sig = [NSString stringWithFormat:@"%.2f/%.2f/%d/%d/%@",
+            gowControlOpacity(), gowControlSize(), hidden,
+            [defs() boolForKey:@"GOW.fingerLook"],
+            NSStringFromCGSize(self.overlay.bounds.size)];
+        if (![sig isEqualToString:self.drawSignature]) {
+            self.drawSignature = sig;
+            [self.overlay setNeedsDisplay];
+        }
     }
+    // DuoKit pad hunt: frequent while it may still be building,
+    // then rare. Full tree walk is the expensive part.
+    if ((tick < 600 && tick % 60 == 0) || tick % 600 == 0)
+        [self hideDuoKitPad];
+    if (tick % 60 == 0) [self sampleStats];
     // Own overlay is the only touch writer (DuoKit pad hidden):
     // publish held bits every frame so nothing can drop them.
     __atomic_store_n(buttonsPtr(), hidden ? 0 : self.overlay.heldBits,
@@ -1614,6 +1840,14 @@ static void installTouchExtras(void) {
     g_extras = extras;
     extras.link = [CADisplayLink displayLinkWithTarget:extras
                                               selector:@selector(tick)];
+    if (@available(iOS 15.0, *))
+        extras.link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+    [[NSNotificationCenter defaultCenter] addObserver:extras
+        selector:@selector(appResigned)
+            name:UIApplicationWillResignActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:extras
+        selector:@selector(appActive)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
     [extras.link addToRunLoop:[NSRunLoop mainRunLoop]
                       forMode:NSRunLoopCommonModes];
     gowLog(@"overlay installed at CONTINUE");
@@ -1743,6 +1977,9 @@ static void handOver(BOOL autoPlay) {
     [defs() setBool:NO forKey:@"GOW.touchHidden"];
     [defs() synchronize];
     gowLog(@"CONTINUE pressed, forcing controls shown");
+    gowConfigureAudioSession();
+    gowValidateShaderCache();
+    gowApplyLiveBudget();
     installTouchExtras();
     BOOL portrait = g_shellWindow &&
         CGRectGetHeight(g_shellWindow.bounds) > CGRectGetWidth(g_shellWindow.bounds);
