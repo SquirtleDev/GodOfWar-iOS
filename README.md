@@ -19,6 +19,17 @@ Drive. No Actions artifacts, no Releases.
 - Resolution default **2×** (DuoKit default 3× is heavy for A15), frame
   generation **off**, native fullscreen, PS2 touch overlay + controller
   via DuoKit launcher, shaders compiled at build time (Metal23.metallib).
+- Performance profiles (Settings → Performance, 2026-12-30): **Cool 1×**,
+  **Balanced 2×** (default; one 1× launch after a hot session, then back),
+  **Quality 2×** (512MB texture budget, 8× anisotropy). Inner resolution is
+  fixed at game start, so thermal/memory-pressure step-downs live are the
+  texture-pool budget + anisotropy hook values. Engine: FIFO present (no
+  mailbox thrown-away frames), vsync queue 1, duplicate-frame skip, shader
+  cache on, no-spin frame pacing, audio steer 75ms with the iOS IO buffer
+  matched to the 1024-frame SDL block. Shell watchdog throttled (it was
+  walking the view tree + redrawing controls 4×/sec), background pauses
+  the display link and clears inputs, `GOW.log` gets fps/thermal/free-RAM
+  stats every 30s.
 - convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
   `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
 
