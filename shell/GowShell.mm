@@ -92,6 +92,9 @@ static NSString *gowThermalName(NSProcessInfoThermalState s) {
         default: return @"nominal";
     }
 }
+static BOOL gowMetalFXAvailable(void);
+static BOOL gowMetalFXOn(void);
+static void gowWriteMetalFXFile(void);
 static void gowWritePerfFile(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     [[gowProfile() stringByAppendingString:@"\n"]
