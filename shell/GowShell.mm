@@ -94,7 +94,12 @@ static void gowApplyLiveBudget(void) {
     NSInteger aniso = [profile isEqualToString:@"cool"] ? 2
                     : [profile isEqualToString:@"quality"] ? 8 : 4;
     NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
-    if (th == NSProcessInfoThermalStateFair) { texMB = MIN(texMB, 256); aniso = MIN(aniso, 4); }
+    // Fair = slightly warm, normal on A18 Pro under load. Cutting the
+    // texture pool/aniso there only evicts textures mid-scene (rain
+    // hitching) and ruins graphics for no thermal need. Step down
+    // only at Serious/Critical or under real memory pressure, and
+    // step back up automatically when cool (this runs on every
+    // thermal change). Profile quality is otherwise untouched.
     if (th == NSProcessInfoThermalStateSerious) { texMB = MIN(texMB, 128); aniso = MIN(aniso, 2); }
     if (th == NSProcessInfoThermalStateCritical) { texMB = 64; aniso = 1; }
     if (g_memoryPressure) { texMB = MIN(texMB, 64); aniso = MIN(aniso, 2); }
@@ -104,36 +109,88 @@ static void gowApplyLiveBudget(void) {
         profile, gowThermalName(th), (long)texMB, (long)aniso,
         g_memoryPressure ? @" memory-pressure" : @""]);
 }
+// The engine's real scale switch is PS2_SCALE in Documents/
+// switches.txt (and 'scale' in keys.ini); PS2_SCALE wins over both
+// DK5.resolution and keys.ini at engine start. A stale switches.txt
+// (device log: PS2_SCALE=3 under a 2x profile) silently overrode the
+// profile and multiplied rain/particle overdraw. Sync those files
+// to the effective scale before handover and log every correction.
+// An explicit stored DK5.resolution above the profile (a deliberate
+// high choice) is honored, never silently cut; only stale file
+// values that disagree with the effective scale are rewritten.
+static void gowSyncScaleFiles(NSInteger effective) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSDirectoryEnumerator *walk = [[NSFileManager defaultManager] enumeratorAtPath:docs];
+    for (NSString *f in walk) {
+        NSString *name = f.lastPathComponent;
+        BOOL isSwitches = [name isEqualToString:@"switches.txt"];
+        BOOL isKeys = [name isEqualToString:@"keys.ini"];
+        if (!isSwitches && !isKeys) continue;
+        NSString *path = [docs stringByAppendingPathComponent:f];
+        NSMutableString *text = [NSMutableString stringWithContentsOfFile:path
+                                                                 encoding:NSUTF8StringEncoding error:nil];
+        if (!text) continue;
+        NSString *pattern = isSwitches ? @"(?m)^\\s*PS2_SCALE\\s*=\\s*(\\d+)\\s*$"
+                                       : @"(?m)^\\s*scale\\s*=\\s*(\\d+)\\s*$";
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern
+                                                                            options:0 error:nil];
+        NSTextCheckingResult *m = [re firstMatchInString:text options:0
+                                                   range:NSMakeRange(0, text.length)];
+        if (!m) continue;
+        NSInteger found = [[text substringWithRange:[m rangeAtIndex:1]] integerValue];
+        if (found == effective) continue;
+        NSString *line = isSwitches
+            ? [NSString stringWithFormat:@"PS2_SCALE=%ld", (long)effective]
+            : [NSString stringWithFormat:@"scale = %ld", (long)effective];
+        [re replaceMatchesInString:text options:0 range:NSMakeRange(0, text.length)
+                      withTemplate:line];
+        if ([text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil])
+            gowLog([NSString stringWithFormat:@"scale sync %@: %ld -> %ld (profile %@)",
+                    f, (long)found, (long)effective, gowProfile()]);
+    }
+}
 static void gowApplyProfile(BOOL userPicked) {
     NSString *profile = gowProfile();
     NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
     BOOL hot = th >= NSProcessInfoThermalStateSerious ||
                [defs() boolForKey:@"GOW.lastSessionHot"];
-    if ([profile isEqualToString:@"cool"]) {
-        [defs() setInteger:1 forKey:@"DK5.resolution"];
-        [defs() setInteger:128 forKey:@"DK5.textureCacheMB"];
-        [defs() setInteger:2 forKey:@"DK5.anisotropy"];
-    } else if ([profile isEqualToString:@"quality"]) {
-        [defs() setInteger:2 forKey:@"DK5.resolution"];
-        [defs() setInteger:512 forKey:@"DK5.textureCacheMB"];
-        [defs() setInteger:8 forKey:@"DK5.anisotropy"];
-    } else if (userPicked) {
-        [defs() setInteger:2 forKey:@"DK5.resolution"];
-        [defs() setInteger:256 forKey:@"DK5.textureCacheMB"];
-        [defs() setInteger:4 forKey:@"DK5.anisotropy"];
-    } else if (hot && [defs() integerForKey:@"DK5.resolution"] != 1) {
-        // One cooler launch; restored below once a session stays cool.
-        [defs() setInteger:1 forKey:@"DK5.resolution"];
+    NSInteger stored = [defs() integerForKey:@"DK5.resolution"];
+    NSInteger profileScale = [profile isEqualToString:@"cool"] ? 1 : 2;
+    NSInteger texMB = [profile isEqualToString:@"cool"] ? 128
+                    : [profile isEqualToString:@"quality"] ? 512 : 256;
+    NSInteger aniso = [profile isEqualToString:@"cool"] ? 2
+                    : [profile isEqualToString:@"quality"] ? 8 : 4;
+    NSInteger effective = profileScale;
+    if ([profile isEqualToString:@"balanced"] && hot && !userPicked) {
+        // One cooler launch after a genuinely hot session; restored
+        // automatically once a session stays cool. Fair/slightly-warm
+        // never triggers this (see sampleStats).
+        effective = 1;
         [defs() setBool:YES forKey:@"GOW.adaptiveResDowngrade"];
         gowLog(@"perf balanced: last session hot, starting 1x this launch");
-    } else if (!hot && [defs() boolForKey:@"GOW.adaptiveResDowngrade"]) {
-        [defs() setInteger:2 forKey:@"DK5.resolution"];
+    } else if ([defs() boolForKey:@"GOW.adaptiveResDowngrade"]) {
         [defs() setBool:NO forKey:@"GOW.adaptiveResDowngrade"];
         [defs() setBool:NO forKey:@"GOW.lastSessionHot"];
-        gowLog(@"perf balanced: cool again, back to 2x");
+        gowLog(@"perf balanced: cool again, back to profile scale");
     }
+    // Explicit high choice stored in DK5.resolution (e.g. 3x picked
+    // deliberately) wins over the profile floor; graphics are never
+    // silently cut. Invalid values clamp to the profile scale.
+    if (stored > profileScale && stored <= 4 &&
+        ![profile isEqualToString:@"cool"]) {
+        effective = stored;
+        gowLog([NSString stringWithFormat:
+            @"perf %@: explicit stored resolution %ldx honored over profile %ldx",
+            profile, (long)stored, (long)profileScale]);
+    }
+    [defs() setInteger:effective forKey:@"DK5.resolution"];
+    [defs() setInteger:texMB forKey:@"DK5.textureCacheMB"];
+    [defs() setInteger:aniso forKey:@"DK5.anisotropy"];
     [defs() setBool:NO forKey:@"DK5.frameGeneration"];
     [defs() synchronize];
+    gowSyncScaleFiles(effective);
+    gowLog([NSString stringWithFormat:@"perf %@ effective scale %ldx pool %ldMB aniso %ld thermal %@",
+        profile, (long)effective, (long)texMB, (long)aniso, gowThermalName(th)]);
     gowWritePerfFile();
     gowApplyLiveBudget();
 }
@@ -699,9 +756,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"prewarm"]) return [defs() boolForKey:@"GOW.noPrewarm"] ? @"Off" : @"On launch";
     if ([key isEqualToString:@"performance"]) {
         NSString *m = gowProfile();
-        if ([m isEqualToString:@"cool"]) return @"Cool 1×";
-        if ([m isEqualToString:@"quality"]) return @"Quality 2×";
-        return [defs() boolForKey:@"GOW.adaptiveResDowngrade"] ? @"Balanced 1×" : @"Balanced 2×";
+        NSInteger r = [defs() integerForKey:@"DK5.resolution"]; if (!r) r = 2;
+        NSString *name = [m isEqualToString:@"cool"] ? @"Cool"
+                       : [m isEqualToString:@"quality"] ? @"Quality" : @"Balanced";
+        return [NSString stringWithFormat:@"%@ %ld×", name, (long)r];
     }
     if ([key isEqualToString:@"aspect"]) {
         NSString *m = [self aspectMode];
@@ -714,12 +772,27 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 }
 - (void)settingChanged:(UISwitch *)sw {
     NSString *key = sw.accessibilityIdentifier; BOOL on = sw.on;
-    if ([key isEqualToString:@"resolution"]) [defs() setInteger:(on ? 2 : 1) forKey:@"DK5.resolution"];
+    if ([key isEqualToString:@"resolution"]) {
+        // Resolution is profile-owned; route the pick through the
+        // profile so it sticks instead of being overwritten at the
+        // next launch. Off = Cool 1x, On = Balanced 2x (Quality
+        // keeps its 2x + big budget).
+        if (!on) [defs() setObject:@"cool" forKey:@"GOW.perfProfile"];
+        else if ([gowProfile() isEqualToString:@"cool"])
+            [defs() setObject:@"balanced" forKey:@"GOW.perfProfile"];
+        [defs() setBool:NO forKey:@"GOW.adaptiveResDowngrade"];
+        gowApplyProfile(YES);
+    }
     else if ([key isEqualToString:@"framecap"]) [defs() setInteger:(on ? 60 : 30) forKey:@"DK5.frameRate"];
     else if ([key isEqualToString:@"fps"]) [defs() setBool:on forKey:@"GOW.fpsCounter"];
     else if ([key isEqualToString:@"touch"]) [self setTouchHidden:!on];
     else if ([key isEqualToString:@"fingerlook"]) { [defs() setBool:on forKey:@"GOW.fingerLook"]; [self syncTouchEditor]; }
-    else if ([key isEqualToString:@"texture"]) [defs() setInteger:(on ? 512 : 256) forKey:@"DK5.textureCacheMB"];
+    else if ([key isEqualToString:@"texture"]) {
+        if (on) [defs() setObject:@"quality" forKey:@"GOW.perfProfile"];
+        else if ([gowProfile() isEqualToString:@"quality"])
+            [defs() setObject:@"balanced" forKey:@"GOW.perfProfile"];
+        gowApplyProfile(YES);
+    }
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
     else if ([key isEqualToString:@"performance"]) gowApplyProfile(YES);
     [defs() synchronize];
@@ -1755,7 +1828,11 @@ static void installHUD(void) {
         double dt = t - self.statTime;
         double fps = dt > 0 ? (now - self.statPresents) / dt : 0;
         NSProcessInfoThermalState th = [NSProcessInfo processInfo].thermalState;
-        if (fps > 1 && fps < 50 && th >= NSProcessInfoThermalStateFair) {
+        // Only a genuinely hot session (Serious+) earns the one
+        // cooler launch. Rain-scene dips while merely Fair/slightly
+        // warm must not mark the session hot and cut next launch
+        // to 1x graphics.
+        if (fps > 1 && fps < 50 && th >= NSProcessInfoThermalStateSerious) {
             if (++self.slowSamples >= 3)
                 [defs() setBool:YES forKey:@"GOW.lastSessionHot"];
         } else if (fps >= 55) {
