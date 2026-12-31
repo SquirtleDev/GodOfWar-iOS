@@ -34,7 +34,7 @@ jobs:
             0a41e19fae36ec8bd1f2a36d4ea42f120f525973d19b6d548eae792d1a15a338 8522792960
       - name: Stamp build number (version stays 1.0)
         run: |
-          python3 - "$RUNNER_TEMP/assets/stage/game.plist" "16" <<'PY'
+          python3 - "$RUNNER_TEMP/assets/stage/game.plist" "17" <<'PY'
           import plistlib, sys
           p, build = sys.argv[1], sys.argv[2]
           meta = plistlib.load(open(p, "rb")); meta["Build"] = build
@@ -61,4 +61,4 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/disc/GodOfWar.ipa"
       - name: Upload IPA to private Drive
         run: |
-          python3 scripts/drive.py upload "$RUNNER_TEMP/disc/GodOfWar.ipa" "GodOfWar-1.0-build16.ipa"
+          python3 scripts/drive.py upload "$RUNNER_TEMP/disc/GodOfWar.ipa" "GodOfWar-1.0-build17.ipa"
