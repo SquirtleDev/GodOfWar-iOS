@@ -22,9 +22,20 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <initializer_list> // range-for over {"..."} in lockGameplayToLandscape; UIKit does not pull this in
 
 extern "C" unsigned char DuoKitHookTable[64];
+// Engine quick save/load (F5/F8 in the host build): any thread may
+// call, emulation does the work at the next frame boundary. This is
+// the real save-anytime path, not a memcard fake.
+namespace ps2 {
+enum class QuickKey { save, load, report, renderer };
+void quick_request(QuickKey key);
+struct QuickNotice { std::string text; int kind = 0; };
+bool quick_notice(QuickNotice &notice);
+void flush_memory_card(bool hurry = false);
+}
 extern const char *kFontB64; // defined at end of file (Noto Serif SemiBold subset, OFL)
 
 static uint32_t *presentsPtr() { return reinterpret_cast<uint32_t *>(DuoKitHookTable + 0x14); }
@@ -192,6 +203,7 @@ static void gowApplyProfile(BOOL userPicked) {
     gowLog([NSString stringWithFormat:@"perf %@ effective scale %ldx pool %ldMB aniso %ld thermal %@",
         profile, (long)effective, (long)texMB, (long)aniso, gowThermalName(th)]);
     gowWritePerfFile();
+    gowWriteMetalFXFile();
     gowApplyLiveBudget();
 }
 static void gowConfigureAudioSession(void) {
@@ -272,6 +284,31 @@ static double gowControlSize() {
     return MAX(0.70, MIN(1.30, v));
 }
 
+// Build 16: MetalFX upscale setting. Default ON except Quality.
+// The shell checks the real MetalFX spatial scaler class exists on
+// this device and writes the choice for the engine, which renders
+// at a lower internal scale and upscales with CAS sharpening in
+// the GS present (the DuoKit present path does not expose its
+// drawable for a direct MTLFX encode; see README). Fallback when
+// unavailable: setting forced off, full internal scale, no fake.
+static BOOL gowMetalFXAvailable(void) {
+    return NSClassFromString(@"MTLFXSpatialScalerDescriptor") != nil;
+}
+static BOOL gowMetalFXOn(void) {
+    if (!gowMetalFXAvailable()) return NO;
+    if ([defs() objectForKey:@"GOW.metalFX"])
+        return [defs() boolForKey:@"GOW.metalFX"];
+    return ![gowProfile() isEqualToString:@"quality"];
+}
+static void gowWriteMetalFXFile(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    [[NSString stringWithFormat:@"%@\n", gowMetalFXOn() ? @"on" : @"off"]
+        writeToFile:[docs stringByAppendingPathComponent:@"gow-metalfx.txt"]
+         atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    gowLog([NSString stringWithFormat:@"metalfx %@ (scaler class %@)",
+        gowMetalFXOn() ? @"on: 1.5x internal + CAS upscale" : @"off: full internal scale",
+        gowMetalFXAvailable() ? @"present" : @"absent, fallback full scale"]);
+}
 static UIFont *serifFont(CGFloat size) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -612,7 +649,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @[@"FPS counter", @"fps"], @[@"Touch controls", @"touch"],
         @[@"Finger look", @"fingerlook"],
         @[@"Texture budget", @"texture"], @[@"Shader pre-warm", @"prewarm"],
-        @[@"Performance", @"performance"], @[@"Aspect ratio", @"aspect"]];
+        @[@"Performance", @"performance"], @[@"MetalFX upscale", @"metalfx"], @[@"Aspect ratio", @"aspect"]];
     UIView *prev = title;
     for (NSArray *row in rows) {
         UILabel *name = label(row[0], [UIFont systemFontOfSize:14], [UIColor whiteColor]);
@@ -738,6 +775,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     if ([key isEqualToString:@"fingerlook"]) return [defs() boolForKey:@"GOW.fingerLook"];
     if ([key isEqualToString:@"texture"]) return [defs() integerForKey:@"DK5.textureCacheMB"] > 256;
     if ([key isEqualToString:@"prewarm"]) return ![defs() boolForKey:@"GOW.noPrewarm"];
+    if ([key isEqualToString:@"metalfx"]) return gowMetalFXOn();
     if ([key isEqualToString:@"performance"]) return YES;
     return YES;
 }
@@ -761,6 +799,10 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
                        : [m isEqualToString:@"quality"] ? @"Quality" : @"Balanced";
         return [NSString stringWithFormat:@"%@ %ld×", name, (long)r];
     }
+    if ([key isEqualToString:@"metalfx"])
+        return gowMetalFXAvailable()
+            ? (gowMetalFXOn() ? @"1.5× + CAS" : @"Off")
+            : @"Unavailable";
     if ([key isEqualToString:@"aspect"]) {
         NSString *m = [self aspectMode];
         if ([m isEqualToString:@"16:9"]) return @"16:9";
@@ -794,6 +836,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         gowApplyProfile(YES);
     }
     else if ([key isEqualToString:@"prewarm"]) [defs() setBool:!on forKey:@"GOW.noPrewarm"];
+    else if ([key isEqualToString:@"metalfx"]) { [defs() setBool:on forKey:@"GOW.metalFX"]; gowWriteMetalFXFile(); }
     else if ([key isEqualToString:@"performance"]) gowApplyProfile(YES);
     [defs() synchronize];
     for (UIView *x in self.view.subviews) [self refreshValues:x];
@@ -1354,7 +1397,14 @@ static void installHUD(void) {
 @property(nonatomic) CGPoint leftVector;   // -1..1
 @property(nonatomic) BOOL rightActive;    // right stick or finger look
 @property(nonatomic) CGPoint rightVector;  // -1..1
+@property(nonatomic) CGPoint leftOrigin;   // free-floating stick base
+@property(nonatomic) BOOL leftFloating;
+@property(nonatomic) CGPoint rollVector;
+@property(nonatomic) NSTimeInterval rollUntil;
+@property(nonatomic, strong) NSString *toast;
+@property(nonatomic) NSTimeInterval toastUntil;
 - (BOOL)hitAtPoint:(CGPoint)pt; // control or finger-look zone?
+- (void)recompute;
 @end
 
 @interface GowExtrasWindow : UIWindow
@@ -1404,6 +1454,9 @@ static void installHUD(void) {
         @[@"cross", @"button", @(1u << 14), @0.885, @0.615, @64, @64],
         @[@"L3", @"button", @(1u << 1), @0.160, @0.815, @52, @34],
         @[@"R3", @"button", @(1u << 2), @0.800, @0.815, @52, @34],
+        @[@"save", @"save", @0, @0.440, @0.075, @76, @34],
+        @[@"load", @"load", @0, @0.545, @0.075, @76, @34],
+        @[@"roll", @"roll", @0, @0.705, @0.815, @84, @40],
         @[@"select", @"button", @(1u << 0), @0.440, @0.930, @76, @34],
         @[@"start", @"button", @(1u << 3), @0.545, @0.930, @76, @34],
     ];
@@ -1440,9 +1493,16 @@ static void installHUD(void) {
     if (pt.x > w * 0.30 && pt.x < w * 0.72) return YES;
     return pt.x >= w * 0.72 && pt.y > h * 0.70; // removed-stick zone (R3/face win via controlAtPoint)
 }
+- (BOOL)freeStickZone:(CGPoint)pt {
+    // Free-floating left stick: anywhere on the lower-left that is
+    // not another control. Origin lands where the thumb lands.
+    CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
+    return pt.x < w * 0.46 && pt.y > h * 0.54;
+}
 - (BOOL)hitAtPoint:(CGPoint)pt {
     if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
-    return [self controlAtPoint:pt] != nil || [self lookZone:pt];
+    return [self controlAtPoint:pt] != nil || [self freeStickZone:pt] ||
+           [self lookZone:pt];
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     // The overlay now lives as a subview of the game window itself
@@ -1463,6 +1523,11 @@ static void installHUD(void) {
                    [t[@"kind"] isEqualToString:@"look"]) {
             ra = YES; rv = [t[@"vector"] CGPointValue];
         }
+    }
+    // Roll pulse: full right-stick deflection for a fixed window,
+    // the exact flick God of War's evade listens for.
+    if ([NSDate timeIntervalSinceReferenceDate] < self.rollUntil) {
+        ra = YES; rv = self.rollVector;
     }
     self.heldBits = bits;
     self.leftActive = la; self.leftVector = lv;
@@ -1489,19 +1554,32 @@ static void installHUD(void) {
         t[@"bits"] = @(bits);
     } else if ([kind isEqualToString:@"lstick"] ||
                [kind isEqualToString:@"rstick"]) {
-        CGRect r = [t[@"rect"] CGRectValue];
-        CGFloat rad = CGRectGetWidth(r) / 2 * 0.72;
-        CGFloat dx = (pt.x - CGRectGetMidX(r)) / rad;
-        CGFloat dy = (pt.y - CGRectGetMidY(r)) / rad;
+        // Free-floating: vector is measured from where the thumb
+        // landed (t[@"start"]), not a fixed base. Release recenters.
+        CGPoint origin = [t[@"start"] CGPointValue];
+        CGFloat rad = 52.0 * gowControlSize();
+        CGFloat dx = (pt.x - origin.x) / rad;
+        CGFloat dy = (pt.y - origin.y) / rad;
         CGFloat len = hypot(dx, dy);
         if (len > 1) { dx /= len; dy /= len; }
-        if (len < 0.12) { dx = 0; dy = 0; } // deadzone
+        if (len < 0.10) { dx = 0; dy = 0; } // deadzone
         t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
+        if ([kind isEqualToString:@"lstick"]) {
+            self.leftOrigin = origin; self.leftFloating = YES;
+        }
     } else if ([kind isEqualToString:@"look"]) {
+        // Evade flick: a swipe past 28pt snaps to FULL deflection
+        // in the swipe direction (proportional /90 rarely reached
+        // the game's roll threshold, so rolls failed). Below that
+        // it stays a proportional camera look. Returning near the
+        // start recenters, ready for the next flick.
         CGPoint start = [t[@"start"] CGPointValue];
-        CGFloat dx = MAX(-1.0, MIN(1.0, (pt.x - start.x) / 90.0));
-        CGFloat dy = MAX(-1.0, MIN(1.0, (pt.y - start.y) / 90.0));
-        t[@"vector"] = [NSValue valueWithCGPoint:CGPointMake(dx, dy)];
+        CGFloat dx = pt.x - start.x, dy = pt.y - start.y;
+        CGFloat len = hypot(dx, dy);
+        CGPoint v;
+        if (len > 28.0) v = CGPointMake(dx / len, dy / len);
+        else v = CGPointMake(dx / 90.0, dy / 90.0);
+        t[@"vector"] = [NSValue valueWithCGPoint:v];
     }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1513,9 +1591,36 @@ static void installHUD(void) {
         t[@"bits"] = @0;
         t[@"vector"] = [NSValue valueWithCGPoint:CGPointZero];
         t[@"start"] = [NSValue valueWithCGPoint:pt];
+        if (c && [c[@"kind"] isEqualToString:@"roll"]) {
+            // Roll in the left-stick direction, forward if neutral.
+            CGPoint lv = self.leftVector;
+            CGFloat len = hypot(lv.x, lv.y);
+            self.rollVector = len > 0.35
+                ? CGPointMake(lv.x / len, lv.y / len)
+                : CGPointMake(0, -1);
+            self.rollUntil = [NSDate timeIntervalSinceReferenceDate] + 0.16;
+            gowLog([NSString stringWithFormat:@"roll pulse %.2f,%.2f",
+                    self.rollVector.x, self.rollVector.y]);
+            continue;
+        }
+        if (c && ([c[@"kind"] isEqualToString:@"save"] ||
+                  [c[@"kind"] isEqualToString:@"load"])) {
+            BOOL saving = [c[@"kind"] isEqualToString:@"save"];
+            ps2::quick_request(saving ? ps2::QuickKey::save
+                                      : ps2::QuickKey::load);
+            self.toast = saving ? @"Saving state..." : @"Loading state...";
+            self.toastUntil = [NSDate timeIntervalSinceReferenceDate] + 2.5;
+            gowLog(saving ? @"quick save requested (save anytime)"
+                          : @"quick load requested");
+            continue;
+        }
         if (c) {
             t[@"kind"] = c[@"kind"]; t[@"name"] = c[@"name"];
             t[@"rect"] = c[@"rect"];
+            [self updateTouch:t atPoint:pt];
+        } else if ([self freeStickZone:pt]) {
+            t[@"kind"] = @"lstick"; t[@"name"] = @"lstick";
+            self.leftOrigin = pt; self.leftFloating = YES;
             [self updateTouch:t atPoint:pt];
         } else if ([self lookZone:pt]) {
             t[@"kind"] = @"look"; t[@"name"] = @"look";
@@ -1535,6 +1640,10 @@ static void installHUD(void) {
     for (NSDictionary *t in _touches)
         if (![touches containsObject:t[@"touch"]]) [keep addObject:t];
     [_touches setArray:keep];
+    BOOL stillLeft = NO;
+    for (NSDictionary *t in _touches)
+        if ([t[@"kind"] isEqualToString:@"lstick"]) stillLeft = YES;
+    if (!stillLeft) self.leftFloating = NO; // release recenters
     [self recompute];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1554,19 +1663,21 @@ static void installHUD(void) {
 - (void)drawRect:(CGRect)rect {
     if ([defs() boolForKey:@"GOW.touchHidden"]) return;
     double opacity = gowControlOpacity();
-    // Screenshot style at 70%: near-black fills, bright thin
-    // borders/glyphs. Fills track the slider; lines floor at 75%.
+    // God of War theme (build 16): dark stone fills, bronze
+    // borders, blood-red held state, serif labels. Readable at
+    // the same opacity slider; lines floor at 75%.
     CGFloat fillA = (CGFloat)(opacity * 0.80);
     CGFloat lineA = (CGFloat)MAX(opacity, 0.75);
+    UIColor *bronze = [UIColor colorWithRed:0.79 green:0.59 blue:0.25 alpha:lineA];
+    UIColor *stone = [UIColor colorWithRed:0.10 green:0.08 blue:0.07 alpha:fillA];
+    UIColor *blood = [UIColor colorWithRed:0.62 green:0.08 blue:0.08 alpha:MIN(fillA + 0.25, 0.90)];
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     for (NSDictionary *c in [self controls]) {
         CGRect r = [c[@"rect"] CGRectValue];
         NSString *name = c[@"name"], *kind = c[@"kind"];
         BOOL held = [self isHeld:name];
-        UIColor *fill = held
-            ? [[UIColor whiteColor] colorWithAlphaComponent:MIN(fillA + 0.20, 0.85)]
-            : [[UIColor blackColor] colorWithAlphaComponent:fillA];
-        UIColor *line = [[UIColor whiteColor] colorWithAlphaComponent:lineA];
+        UIColor *fill = held ? blood : stone;
+        UIColor *line = bronze;
         if ([kind isEqualToString:@"dpad"]) {
             // Screenshot cross D-pad: one plus shape, black fill,
             // thin white outline, white triangle arrows; the held
@@ -1582,7 +1693,7 @@ static void installHUD(void) {
                 if (i == 0) [cross moveToPoint:pt]; else [cross addLineToPoint:pt];
             }
             [cross closePath];
-            [[[UIColor blackColor] colorWithAlphaComponent:fillA] setFill];
+            [stone setFill];
             [cross fill];
             uint32_t bits = 0;
             for (NSDictionary *t in _touches)
@@ -1598,7 +1709,7 @@ static void installHUD(void) {
                         : CGRectMake(dx < 0 ? cx - b : cx, cy - a, b, a * 2);
                     CGContextSaveGState(ctx);
                     [cross addClip];
-                    [[[UIColor whiteColor] colorWithAlphaComponent:0.35] setFill];
+                    [blood setFill];
                     UIRectFill(arm);
                     CGContextRestoreGState(ctx);
                 }
@@ -1611,31 +1722,47 @@ static void installHUD(void) {
                 [tri addLineToPoint:CGPointMake(px + dy * t - dx * t * 0.6,
                                                 py - dx * t - dy * t * 0.6)];
                 [tri closePath];
-                [[[UIColor whiteColor] colorWithAlphaComponent:lineA] setFill];
+                [bronze setFill];
                 [tri fill];
             }
             [line setStroke]; cross.lineWidth = 1; [cross stroke];
             continue;
         }
         if ([kind isEqualToString:@"lstick"] || [kind isEqualToString:@"rstick"]) {
-            // Screenshot ring stick: outer ring, inner ring, dark
-            // center knob ring that follows the finger.
-            CGFloat w = CGRectGetWidth(r), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
-            UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:r];
-            [[[UIColor blackColor] colorWithAlphaComponent:fillA * 0.45] setFill];
-            [base fill]; [line setStroke]; base.lineWidth = 1; [base stroke];
+            // Free-floating left stick: base ring sits where the
+            // thumb landed, knob follows, release recenters to the
+            // faint home ring. Bronze double ring, stone knob,
+            // blood-red ring while held. Greek key ticks on base.
+            CGFloat w = CGRectGetWidth(r);
+            CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+            BOOL floating = [kind isEqualToString:@"lstick"] && self.leftFloating;
+            if (floating) { cx = self.leftOrigin.x; cy = self.leftOrigin.y; }
+            CGRect baseRect = CGRectMake(cx - w / 2, cy - w / 2, w, w);
+            UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:baseRect];
+            [[stone colorWithAlphaComponent:floating ? fillA * 0.65 : fillA * 0.35] setFill];
+            [base fill];
+            [(floating ? blood : line) setStroke];
+            base.lineWidth = floating ? 2 : 1; [base stroke];
             UIBezierPath *mid = [UIBezierPath bezierPathWithOvalInRect:
                 CGRectMake(cx - w * 0.36, cy - w * 0.36, w * 0.72, w * 0.72)];
-            [[[UIColor whiteColor] colorWithAlphaComponent:lineA * 0.75] setStroke];
+            [[bronze colorWithAlphaComponent:lineA * 0.75] setStroke];
             mid.lineWidth = 1; [mid stroke];
+            for (int i = 0; i < 12; i++) { // Greek key ticks
+                CGFloat a = i * M_PI / 6.0;
+                UIBezierPath *tick = [UIBezierPath bezierPath];
+                [tick moveToPoint:CGPointMake(cx + cos(a) * w * 0.44, cy + sin(a) * w * 0.44)];
+                [tick addLineToPoint:CGPointMake(cx + cos(a) * w * 0.50, cy + sin(a) * w * 0.50)];
+                [bronze setStroke]; tick.lineWidth = 1.5; [tick stroke];
+            }
             CGPoint v = [kind isEqualToString:@"lstick"]
                 ? self.leftVector : self.rightVector;
-            CGFloat travel = w * 0.20, kr = w * 0.26;
+            CGFloat travel = w * 0.30, kr = w * 0.26;
             CGRect knob = CGRectMake(cx + v.x * travel - kr,
                                      cy + v.y * travel - kr, kr * 2, kr * 2);
             UIBezierPath *kp = [UIBezierPath bezierPathWithOvalInRect:knob];
-            [[[UIColor blackColor] colorWithAlphaComponent:fillA * 0.70] setFill];
-            [kp fill]; [line setStroke]; kp.lineWidth = 1; [kp stroke];
+            [stone setFill]; [kp fill];
+            [(floating ? blood : line) setStroke];
+            kp.lineWidth = 2; [kp stroke];
             continue;
         }
         // Buttons: face shapes are circles with PS2 glyphs, the rest pills.
@@ -1653,7 +1780,7 @@ static void installHUD(void) {
             UIBezierPath *glyph = [UIBezierPath bezierPath];
             UIColor *color = [UIColor whiteColor];
             if ([name isEqualToString:@"triangle"]) {
-                color = [UIColor colorWithRed:0.35 green:0.95 blue:0.65 alpha:lineA];
+                color = [UIColor colorWithRed:0.45 green:0.85 blue:0.55 alpha:lineA];
                 [glyph moveToPoint:CGPointMake(cx, cy - gr)];
                 [glyph addLineToPoint:CGPointMake(cx + gr, cy + gr * 0.85)];
                 [glyph addLineToPoint:CGPointMake(cx - gr, cy + gr * 0.85)];
@@ -1676,19 +1803,35 @@ static void installHUD(void) {
             [color setStroke]; glyph.lineWidth = 2.5; [glyph stroke];
         } else {
             NSString *title = [name uppercaseString];
-            UIFont *font = [UIFont systemFontOfSize:
-                ([title length] > 2 ? 11 : 13) * gowControlSize()
-                weight:UIFontWeightSemibold];
+            UIFont *font = serifFont(([title length] > 2 ? 11 : 13) * gowControlSize());
             NSDictionary *attrs = @{
                 NSFontAttributeName: font,
                 NSForegroundColorAttributeName:
-                    [[UIColor whiteColor] colorWithAlphaComponent:lineA]};
+                    [UIColor colorWithRed:0.92 green:0.80 blue:0.58 alpha:lineA]};
             CGSize ts = [title sizeWithAttributes:attrs];
             [title drawAtPoint:CGPointMake(CGRectGetMidX(r) - ts.width / 2,
                                            CGRectGetMidY(r) - ts.height / 2)
                 withAttributes:attrs];
         }
         (void)ctx;
+    }
+    if (self.toast &&
+        [NSDate timeIntervalSinceReferenceDate] < self.toastUntil) {
+        NSDictionary *attrs = @{
+            NSFontAttributeName: serifFont(15),
+            NSForegroundColorAttributeName:
+                [UIColor colorWithRed:0.92 green:0.80 blue:0.58 alpha:0.95]};
+        CGSize ts = [self.toast sizeWithAttributes:attrs];
+        CGRect box = CGRectMake((rect.size.width - ts.width) / 2 - 14,
+                                rect.size.height * 0.14, ts.width + 28, 34);
+        UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:box cornerRadius:8];
+        [[UIColor colorWithRed:0.10 green:0.08 blue:0.07 alpha:0.85] setFill];
+        [bp fill];
+        [[UIColor colorWithRed:0.79 green:0.59 blue:0.25 alpha:0.95] setStroke];
+        bp.lineWidth = 1.5; [bp stroke];
+        [self.toast drawAtPoint:CGPointMake(box.origin.x + 14,
+                                            box.origin.y + (34 - ts.height) / 2)
+                   withAttributes:attrs];
     }
 }
 @end
@@ -1848,15 +1991,26 @@ static void installHUD(void) {
     self.statPresents = now; self.statTime = t;
 }
 - (void)appResigned {
-    // Background pause: stop the display link, clear every input
-    // so nothing stays held, and drop the texture budget.
+    // Background pause (build 16 fix): music kept playing because
+    // only the display link paused. Now deactivate the audio
+    // session so SDL output silences, clear inputs, flush the
+    // memory card so a background kill cannot lose a save.
     self.link.paused = YES;
     __atomic_store_n(buttonsPtr(), 0, __ATOMIC_RELAXED);
     __atomic_store_n(leftStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
     __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
-    gowLog(@"background: display link paused, inputs cleared");
+    NSError *err = nil;
+    [[AVAudioSession sharedInstance]
+        setActive:NO
+        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+        error:&err];
+    ps2::flush_memory_card(false);
+    gowLog([NSString stringWithFormat:
+        @"background: audio session deactivated, inputs cleared, card flushed%@",
+        err ? [NSString stringWithFormat:@" err %@", err.localizedDescription] : @""]);
 }
 - (void)appActive {
+    gowConfigureAudioSession(); // reactivate 48kHz session
     self.link.paused = NO;
     self.statTime = 0; // do not count the background gap as slow
     gowApplyLiveBudget();
@@ -1886,6 +2040,23 @@ static void installHUD(void) {
     if ((tick < 600 && tick % 60 == 0) || tick % 600 == 0)
         [self hideDuoKitPad];
     if (tick % 60 == 0) [self sampleStats];
+    if (tick % 20 == 0) {
+        ps2::QuickNotice notice;
+        if (ps2::quick_notice(notice) && !notice.text.empty()) {
+            self.overlay.toast =
+                [NSString stringWithUTF8String:notice.text.c_str()];
+            self.overlay.toastUntil =
+                [NSDate timeIntervalSinceReferenceDate] + 2.5;
+            [self.overlay setNeedsDisplay];
+            gowLog([NSString stringWithFormat:@"quick notice kind %d: %@",
+                    notice.kind, self.overlay.toast]);
+        }
+        if (self.overlay.rollUntil &&
+            [NSDate timeIntervalSinceReferenceDate] >= self.overlay.rollUntil) {
+            self.overlay.rollUntil = 0;
+            [self.overlay recompute]; // right stick back to neutral
+        }
+    }
     // Own overlay is the only touch writer (DuoKit pad hidden):
     // publish held bits every frame so nothing can drop them.
     __atomic_store_n(buttonsPtr(), hidden ? 0 : self.overlay.heldBits,
@@ -1922,6 +2093,9 @@ static void installTouchExtras(void) {
     [[NSNotificationCenter defaultCenter] addObserver:extras
         selector:@selector(appResigned)
             name:UIApplicationWillResignActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:extras
+        selector:@selector(appResigned)
+            name:UIApplicationDidEnterBackgroundNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:extras
         selector:@selector(appActive)
             name:UIApplicationDidBecomeActiveNotification object:nil];
