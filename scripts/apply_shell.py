@@ -414,6 +414,8 @@ repo = pathlib.Path(sys.argv[1])
 wire = repo / "runtime/src/gs/pcsx2/wire.cpp"
 t = wire.read_text()
 if "GOW_METALFX" not in t:
+    if "#include <cstdio>" not in t:
+        t = t.replace("#include <cstdlib>", "#include <cstdio>\n#include <cstdlib>", 1)
     old = "    gs.ManualUserHacks = true;"
     assert t.count(old) == 1, "wire.cpp perf2 anchor moved (metalfx)"
     block = """    // GOW_METALFX: lower internal scale, upscale in present.
@@ -443,6 +445,10 @@ if "GOW_METALFX" not in t:
 print("wire.cpp: GOW_METALFX 1.5x internal + CAS/FXAA upscale")
 PYEOF
 '''
+if "GOW_FAILLOG" not in t:
+    inject += r"""# GOW_FAILLOG: surface renderer failure reason as annotations
+trap 'for f in "$REPO"/build/renderer-native-*/failed.log; do [ -f "$f" ] && grep -E "error:|undefined" "$f" | head -20 | while IFS= read -r l; do echo "::error::$l"; done; done' ERR
+"""
 if "GOW_PREFLIGHT" not in t:
     # Fail fast on shell compile errors (runs #7/#8 burned ~14 min in
     # Convert before dying on GowShell.mm), and surface the real error
