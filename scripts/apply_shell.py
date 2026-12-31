@@ -321,6 +321,91 @@ if "GOW_PERF" not in t:
 print("window.cpp: no-spin frame pacing, audio steer 75ms")
 PYEOF
 """
+if "GOW_PERF2" not in t:
+    # GOW_PERF2 (2026-12-31, build 15): rain-scene stability on
+    # A18 Pro without touching graphics at the chosen profile.
+    # wire.cpp: draw buffering merges the many small transparent
+    # draws rain/particles produce into fewer, larger GPU draws
+    # (same pixels, less CPU/driver overhead per frame); GPU
+    # palette conversion keeps CLUT work off the CPU; framebuffer
+    # fetch stays enabled (Metal supports it on the test device);
+    # no synchronous MTGS, no spin-waiting on readbacks.
+    # ManualUserHacks keeps the game's own halfPixelOffset/autoFlush
+    # fixes from being masked back off. Resolution, blending
+    # accuracy, texture filtering, anisotropy and dithering are
+    # NOT changed here: profile graphics stay exactly as chosen.
+    # window.cpp: audio steer target back 75->90ms; build 14 cut
+    # the headroom and the queue ran dry when the game dipped
+    # below realtime in the rain scene.
+    # vu_micro.cpp: interpreted VU1 calls log from the first hit
+    # (then every 500) with totals, instead of hiding under a
+    # 5000-call threshold, so fallback cost is visible in logs.
+    # sio2.cpp: first memcard page write logs once, so a device
+    # save test proves writes happen (boot mc2man probing alone
+    # proves nothing either way).
+    inject += r"""# GOW_PERF2: rain/particle efficiency, audio headroom, VU + memcard visibility
+python3 - "$REPO" <<'PYEOF'
+import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+wire = repo / "runtime/src/gs/pcsx2/wire.cpp"
+t = wire.read_text()
+if "GOW_PERF2" not in t:
+    old = '''    if (profile == 0) {
+        gs.TriFilter = TriFiltering::Off;
+        gs.Dithering = 0;
+    }
+}'''
+    assert t.count(old) == 1, "wire.cpp gow_apply_perf tail anchor moved (perf2)"
+    t = t.replace(old, '''    if (profile == 0) {
+        gs.TriFilter = TriFiltering::Off;
+        gs.Dithering = 0;
+    }
+    // GOW_PERF2: same pixels, less per-draw overhead. Draw
+    // buffering is the rain/particle win; GPU palette conversion
+    // keeps CLUT conversion off the CPU. ManualUserHacks stops
+    // MaskUserHacks from wiping these (and the game's own
+    // halfPixelOffset/autoFlush fixes) back off.
+    gs.ManualUserHacks = true;
+    gs.UserHacks_DrawBuffering = true;
+    gs.GPUPaletteConversion = true;
+    gs.DisableFramebufferFetch = false;
+    gs.SynchronousMTGS = false;
+    gs.HWSpinGPUForReadbacks = false;
+    gs.HWSpinCPUForReadbacks = false;
+}''', 1)
+    wire.write_text(t)
+print("wire.cpp: GOW_PERF2 draw buffering + GPU palette, graphics untouched")
+window = repo / "host/window.cpp"
+t = window.read_text()
+if "GOW_PERF2" not in t:
+    old = "constexpr double kSteerMs = 75.0; // GOW_PERF: shell matches iOS IO buffer to the SDL block"
+    assert t.count(old) == 1, "window.cpp kSteerMs anchor moved (perf2)"
+    t = t.replace(old, "constexpr double kSteerMs = 90.0; // GOW_PERF2: restore headroom; 75ms ran dry under slowdown", 1)
+    window.write_text(t)
+print("window.cpp: GOW_PERF2 audio steer back to 90ms")
+vu = repo / "runtime/src/vu_micro.cpp"
+t = vu.read_text()
+if "GOW_PERF2" not in t:
+    old = '''        ++misses[pc];
+        if (++interpreted % 5000 == 0) {'''
+    assert t.count(old) == 1, "vu_micro.cpp interpreted log anchor moved (perf2)"
+    t = t.replace(old, '''        ++misses[pc];
+        // GOW_PERF2: log from the first interpreted call, then
+        // every 500, with compiled/interpreted totals.
+        if (++interpreted == 1 || interpreted % 500 == 0) {''', 1)
+    vu.write_text(t)
+print("vu_micro.cpp: GOW_PERF2 interpreted calls log from first hit")
+sio2 = repo / "runtime/src/iop/sio2.cpp"
+t = sio2.read_text()
+if "GOW_PERF2" not in t:
+    old = "        if (cmd == 0x22) ++c.writes;"
+    assert t.count(old) == 1, "sio2.cpp memcard write anchor moved (perf2)"
+    t = t.replace(old, '''        if (cmd == 0x22 && ++c.writes == 1)
+            std::fprintf(stderr, "[mc] first page write this run (GOW_PERF2): saves reach the card\\n");''', 1)
+    sio2.write_text(t)
+print("sio2.cpp: GOW_PERF2 first memcard write logs once")
+PYEOF
+"""
 if "GOW_PREFLIGHT" not in t:
     # Fail fast on shell compile errors (runs #7/#8 burned ~14 min in
     # Convert before dying on GowShell.mm), and surface the real error
