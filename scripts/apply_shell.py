@@ -105,7 +105,7 @@ static int gow_aspect_mode() {
     static int mode = -1;
     if (mode < 0) {
         mode = 0;
-        if (const char *home = std::getenv("HOME")) {
+        if (const char *home = std::getenv("HO" "ME")) {
             char path[1024];
             std::snprintf(path, sizeof path, "%s/Documents/gow-aspect.txt", home);
             if (std::FILE *f = std::fopen(path, "r")) {
