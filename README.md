@@ -42,6 +42,23 @@ Drive. No Actions artifacts, no Releases.
   first hit with totals; first memcard page write logs once so a
   save+reload device test proves writes. CI-verified only until the
   iPhone 16 Pro Max rain test reports back.
+- Build 16 (2026-12-31, device feedback iPhone 16 Pro Max): rain
+  improved on build 15, drops remain. Free-floating left stick
+  (origin where thumb lands, knob follows, release recenters);
+  God of War themed controls (dark stone, bronze borders, blood-red
+  held state, serif labels, Greek-key stick ticks); ROLL button
+  pulses full right-stick deflection in the left-stick direction
+  (forward if neutral) and finger-look swipes past 28pt snap to
+  full deflection, fixing failed evade flicks; SAVE/LOAD pills call
+  the engine's real quick save/load (save anytime, toast confirms);
+  backgrounding deactivates the audio session (music no longer
+  keeps playing), clears inputs, flushes the memory card.
+  MetalFX upscale setting (default on except Quality): shell checks
+  the MTLFXSpatialScaler class on device; engine renders 1.5x
+  internal instead of 2x and upscales in the GS present with CAS
+  SharpenAndResize + FXAA. Honest limit: DuoKit's present does not
+  expose its drawable for a direct MTLFX encode, so CAS does the
+  sharpening; scaler absent or setting off = full internal scale.
 - convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
   `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
 
