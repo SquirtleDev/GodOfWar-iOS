@@ -30,6 +30,18 @@ Drive. No Actions artifacts, no Releases.
   walking the view tree + redrawing controls 4×/sec), background pauses
   the display link and clears inputs, `GOW.log` gets fps/thermal/free-RAM
   stats every 30s.
+- Build 15 (2026-12-31, rain-scene stability, graphics preserved):
+  stale `PS2_SCALE`/`scale` file values are synced to the effective
+  profile scale before launch (an explicit stored high resolution is
+  honored and logged, never silently cut); Fair/slightly-warm thermal
+  state no longer cuts texture pool/anisotropy or marks the session
+  hot, so rain dips cannot downgrade the next launch to 1×; GS draw
+  buffering + GPU palette conversion cut per-draw overhead for
+  rain/particles at the same resolution/blending/filtering; audio
+  steer headroom restored 75→90ms; interpreted VU1 calls log from the
+  first hit with totals; first memcard page write logs once so a
+  save+reload device test proves writes. CI-verified only until the
+  iPhone 16 Pro Max rain test reports back.
 - convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
   `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
 
