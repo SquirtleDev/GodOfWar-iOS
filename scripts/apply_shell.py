@@ -435,7 +435,7 @@ if "GOW_METALFX" not in t:
             if (gs.UpscaleMultiplier > 1.5f) gs.UpscaleMultiplier = 1.5f;
             gs.CASMode = GSCASMode::SharpenAndResize;
             gs.FXAA = true;
-            std::fprintf(stderr, "[gs] GOW_METALFX on: internal %.2fx + CAS upscale\n",
+            std::fprintf(stderr, "[gs] GOW_METALFX on: internal %.2fx + CAS upscale\\n",
                          static_cast<double>(gs.UpscaleMultiplier));
         }
     }
