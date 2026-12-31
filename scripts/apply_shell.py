@@ -406,6 +406,43 @@ if "GOW_PERF2" not in t:
 print("sio2.cpp: GOW_PERF2 first memcard write logs once")
 PYEOF
 """
+if "GOW_METALFX" not in t:
+    inject += r'''# GOW_METALFX: 1.5x internal + CAS/FXAA upscale when setting on
+python3 - "$REPO" <<'PYEOF'
+import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+wire = repo / "runtime/src/gs/pcsx2/wire.cpp"
+t = wire.read_text()
+if "GOW_METALFX" not in t:
+    old = "    gs.ManualUserHacks = true;"
+    assert t.count(old) == 1, "wire.cpp perf2 anchor moved (metalfx)"
+    block = """    // GOW_METALFX: lower internal scale, upscale in present.
+    {
+        bool metalfx = false;
+        if (const char *home = std::getenv("HOME")) {
+            char path[1024];
+            std::snprintf(path, sizeof path, "%s/Documents/gow-metalfx.txt", home);
+            if (std::FILE *f = std::fopen(path, "r")) {
+                char buf[16] = {};
+                if (std::fgets(buf, sizeof buf, f))
+                    metalfx = std::strstr(buf, "on") != nullptr;
+                std::fclose(f);
+            }
+        }
+        if (metalfx && profile != 2) {
+            if (gs.UpscaleMultiplier > 1.5f) gs.UpscaleMultiplier = 1.5f;
+            gs.CASMode = GSCASMode::SharpenAndResize;
+            gs.FXAA = true;
+            std::fprintf(stderr, "[gs] GOW_METALFX on: internal %.2fx + CAS upscale\n",
+                         static_cast<double>(gs.UpscaleMultiplier));
+        }
+    }
+"""
+    t = t.replace(old, block + old, 1)
+    wire.write_text(t)
+print("wire.cpp: GOW_METALFX 1.5x internal + CAS/FXAA upscale")
+PYEOF
+'''
 if "GOW_PREFLIGHT" not in t:
     # Fail fast on shell compile errors (runs #7/#8 burned ~14 min in
     # Convert before dying on GowShell.mm), and surface the real error
