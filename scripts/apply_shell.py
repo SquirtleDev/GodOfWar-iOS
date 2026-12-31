@@ -447,7 +447,8 @@ PYEOF
 '''
 if "GOW_FAILLOG" not in t:
     inject += r"""# GOW_FAILLOG: surface renderer failure reason as annotations
-trap 'for f in "$REPO"/build/renderer-native-*/failed.log; do [ -f "$f" ] && grep -E "error:|undefined" "$f" | head -20 | while IFS= read -r l; do echo "::error::$l"; done; done' ERR
+gow_faillog() { for f in "$REPO"/build/renderer-native-*/failed.log; do if [ -f "$f" ]; then echo "::error::FAILEDLOG $f"; tail -30 "$f" | while IFS= read -r l; do echo "::error::$l"; done; fi; done; }
+trap gow_faillog EXIT
 """
 if "GOW_PREFLIGHT" not in t:
     # Fail fast on shell compile errors (runs #7/#8 burned ~14 min in
