@@ -445,6 +445,46 @@ if "GOW_METALFX" not in t:
 print("wire.cpp: GOW_METALFX 1.5x internal + CAS/FXAA upscale")
 PYEOF
 '''
+if "GOW_PERF3" not in t:
+    # GOW_PERF3 (build 17): same-pixel GS overhead removal.
+    # PCSX2 defaults ship OSD capture/input-rec indicators,
+    # video+audio capture enablement and texture-dump flags ON;
+    # the shell exposes none of those features, so their per-frame
+    # checks are pure overhead in busy scenes (rain). Resolution,
+    # blending, filtering, dithering, mipmaps, autoFlush and
+    # halfPixelOffset game fixes: untouched.
+    inject += r"""# GOW_PERF3: OSD/capture/dump machinery off, graphics untouched
+python3 - "$REPO" <<'PYEOF'
+import pathlib, sys
+repo = pathlib.Path(sys.argv[1])
+wire = repo / "runtime/src/gs/pcsx2/wire.cpp"
+t = wire.read_text()
+if "GOW_PERF3" not in t:
+    old = "    gs.HWSpinCPUForReadbacks = false;\n}"
+    assert t.count(old) == 1, "wire.cpp gow_apply_perf end anchor moved (perf3)"
+    t = t.replace(old, '''    gs.HWSpinCPUForReadbacks = false;
+    // GOW_PERF3: no OSD, no capture, no texture dump/replacement
+    // machinery (shell exposes none of it); same pixels.
+    gs.OsdShowSpeed = gs.OsdShowFPS = gs.OsdShowVPS = false;
+    gs.OsdShowResolution = gs.OsdShowGSStats = gs.OsdShowCPU = false;
+    gs.OsdShowGPU = gs.OsdShowGPUDebug = gs.OsdShowGPUStats = false;
+    gs.OsdShowFrameTimes = gs.OsdShowHardwareInfo = false;
+    gs.OsdShowVersion = gs.OsdShowSettings = gs.OsdshowPatches = false;
+    gs.OsdShowInputs = gs.OsdShowVideoCapture = gs.OsdShowInputRec = false;
+    gs.OsdShowTextureReplacements = false;
+    gs.EnableVideoCapture = gs.EnableAudioCapture = false;
+    gs.DumpReplaceableTextures = gs.DumpReplaceableMipmaps = false;
+    gs.DumpDirectTextures = gs.DumpPaletteTextures = false;
+    gs.LoadTextureReplacements = gs.PrecacheTextureReplacements = false;
+    gs.DumpGSData = gs.SaveRT = gs.SaveFrame = gs.SaveTexture = false;
+    gs.HWAA1 = false;
+    gs.ShadeBoost = false;
+    gs.TVShader = 0;
+}''', 1)
+    wire.write_text(t)
+print("wire.cpp: GOW_PERF3 OSD/capture/dump off")
+PYEOF
+"""
 if "GOW_FAILLOG" not in t:
     inject += r"""# GOW_FAILLOG: surface renderer failure reason as annotations
 gow_faillog() { for f in "$REPO"/build/renderer-native-*/failed.log; do if [ -f "$f" ]; then echo "::error::FAILEDLOG $f"; tail -30 "$f" | while IFS= read -r l; do echo "::error::$l"; done; fi; done; }
