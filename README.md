@@ -59,6 +59,22 @@ Drive. No Actions artifacts, no Releases.
   SharpenAndResize + FXAA. Honest limit: DuoKit's present does not
   expose its drawable for a direct MTLFX encode, so CAS does the
   sharpening; scaler absent or setting off = full internal scale.
+- Build 17 (2027-01-01, overnight optimization, graphics untouched):
+  shell main-thread cost cut — touch overlay controls are cached
+  (was 17 dictionaries + 17 defaults reads per draw/hit-test/touch
+  move), redraws are per-control dirty rects instead of the whole
+  full-screen transparent overlay on every touch move, held-state
+  is a precomputed set, watchdog no longer re-fronts the overlay
+  layer twice a second, GOW.log appends through a cached handle
+  (roll pulses no longer open/seek/close the file mid-game), and
+  the 30s stats line now logs worst 1s fps for rain profiling.
+  Engine (GOW_PERF3): PCSX2 OSD indicators, video/audio capture
+  enablement and texture dump/replacement machinery default ON in
+  GS config; the shell exposes none of it, so it is all switched
+  off — same resolution/blending/filtering/dithering/mipmaps and
+  the autoFlush/halfPixelOffset game fixes stay exactly as build
+  16. CI-verified only, NOT device-verified: test rain fps/worst,
+  controls press/stick redraw, SAVE/LOAD toast, background silence.
 - convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
   `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
 
