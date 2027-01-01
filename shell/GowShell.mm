@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <initializer_list> // range-for over {"..."} in lockGameplayToLandscape; UIKit does not pull this in
 
@@ -55,18 +56,33 @@ static NSString *gowLogPath(void) {
         NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     return [docs stringByAppendingPathComponent:@"GOW.log"];
 }
+// Build 17: cached append handle. The old path opened, sought and
+// closed the file (plus NSDate formatting) on every line, including
+// roll pulses mid-gameplay on the main thread.
+static NSFileHandle *g_logHandle = nil;
+static void gowLogReset(void) {
+    [g_logHandle closeFile]; g_logHandle = nil;
+    [[NSFileManager defaultManager] removeItemAtPath:gowLogPath() error:nil];
+}
 static void gowLog(NSString *msg) {
-    NSString *line = [NSString stringWithFormat:@"%@ %@\n",
-        [NSDate date], msg];
-    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:gowLogPath()];
-    if (!fh) {
-        [line writeToFile:gowLogPath() atomically:YES
-                 encoding:NSUTF8StringEncoding error:nil];
-        return;
+    @synchronized ([NSString class]) {
+        if (!g_logHandle) {
+            NSString *path = gowLogPath();
+            if (![[NSFileManager defaultManager] fileExistsAtPath:path])
+                [[NSFileManager defaultManager] createFileAtPath:path
+                    contents:nil attributes:nil];
+            g_logHandle = [[NSFileHandle fileHandleForWritingAtPath:path] retain];
+            [g_logHandle seekToEndOfFile];
+        }
+        if (!g_logHandle) return;
+        char stamp[32];
+        time_t now = time(NULL);
+        struct tm tmv; localtime_r(&now, &tmv);
+        strftime(stamp, sizeof stamp, "%H:%M:%S", &tmv);
+        NSString *line = [NSString stringWithFormat:@"%s %@\n", stamp, msg];
+        @try { [g_logHandle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; }
+        @catch (id e) { [g_logHandle closeFile]; g_logHandle = nil; }
     }
-    [fh seekToEndOfFile];
-    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-    [fh closeFile];
 }
 
 // ---- Performance profiles / thermal / memory (2026-12-30) ----
@@ -1427,6 +1443,11 @@ static void installHUD(void) {
 
 @implementation GowOverlayView {
     NSMutableArray *_touches; // dicts: touch, kind, name, start
+    NSArray *_controlsCache;  // build 17: rebuilt only on bounds/size/layout change
+    NSString *_controlsKey;
+    NSSet *_heldNames;        // build 17: precomputed in recompute
+    CGRect _lastStickRect;    // build 17: dirty-rect tracking
+    uint32_t _lastBits;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -1444,6 +1465,16 @@ static void installHUD(void) {
 - (NSArray *)controls {
     double scale = gowControlSize();
     CGSize size = self.bounds.size;
+    // Build 17: this used to allocate 17 dictionaries and read 17
+    // NSUserDefaults keys on EVERY call (drawRect, every hitTest,
+    // every touch move). Cache keyed by bounds + size; layout edits
+    // happen in the editor before gameplay, and the 0.5s watchdog
+    // signature still forces a redraw when size/opacity change.
+    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f/%.3f",
+        size.width, size.height, scale];
+    if (_controlsCache && [key isEqualToString:_controlsKey])
+        return _controlsCache;
+    [_controlsKey release]; _controlsKey = [key retain];
     NSArray *defsList = @[
         @[@"L2", @"button", @(1u << 8), @0.070, @0.195, @72, @34],
         @[@"L1", @"button", @(1u << 10), @0.165, @0.195, @72, @34],
@@ -1481,6 +1512,7 @@ static void installHUD(void) {
                          @"rect": [NSValue valueWithCGRect:
                              CGRectMake(cx - w / 2, cy - h / 2, w, h)]}];
     }
+    [_controlsCache release]; _controlsCache = [out retain];
     return out;
 }
 - (NSDictionary *)controlAtPoint:(CGPoint)pt {
@@ -1535,7 +1567,51 @@ static void installHUD(void) {
     self.heldBits = bits;
     self.leftActive = la; self.leftVector = lv;
     self.rightActive = ra; self.rightVector = rv;
-    [self setNeedsDisplay];
+    NSMutableSet *held = [NSMutableSet set];
+    for (NSDictionary *t in _touches)
+        if ([t[@"bits"] unsignedIntValue] ||
+            [t[@"kind"] isEqualToString:@"lstick"] ||
+            [t[@"kind"] isEqualToString:@"rstick"])
+            [held addObject:t[@"name"]];
+    NSSet *prevHeld = _heldNames;
+    _heldNames = [held retain];
+    // Build 17: dirty only what changed. Every touch move used to
+    // redraw the full-screen transparent overlay (all 17 controls,
+    // text included) at touch rate, competing with the game for
+    // the main thread and GPU during exactly the busy scenes.
+    // Per-control dirty rects, never one union (buttons sit at the
+    // screen extremes; their union would be the whole screen).
+    if (bits != _lastBits || _touches.count == 0) {
+        // Only controls whose held state flipped (plus dpad arms).
+        for (NSDictionary *c in [self controls]) {
+            NSString *name = c[@"name"], *kind = c[@"kind"];
+            BOOL flipped = [prevHeld containsObject:name] !=
+                           [held containsObject:name];
+            if (flipped || [kind isEqualToString:@"dpad"])
+                [self setNeedsDisplayInRect:
+                    CGRectInset([c[@"rect"] CGRectValue], -3, -3)];
+        }
+        _lastBits = bits;
+    }
+    [prevHeld release];
+    for (NSDictionary *c in [self controls]) {
+        if (![c[@"kind"] isEqualToString:@"lstick"]) continue;
+        CGRect r = [c[@"rect"] CGRectValue];
+        if (self.leftFloating)
+            r = CGRectMake(self.leftOrigin.x - CGRectGetWidth(r) / 2,
+                           self.leftOrigin.y - CGRectGetHeight(r) / 2,
+                           CGRectGetWidth(r), CGRectGetHeight(r));
+        r = CGRectInset(r, -6, -6);
+        if (!CGRectIsNull(_lastStickRect) &&
+            !CGRectEqualToRect(_lastStickRect, r))
+            [self setNeedsDisplayInRect:_lastStickRect];
+        [self setNeedsDisplayInRect:r];
+        _lastStickRect = r;
+    }
+    if (self.toast &&
+        [NSDate timeIntervalSinceReferenceDate] < self.toastUntil)
+        [self setNeedsDisplayInRect:CGRectMake(0, self.bounds.size.height * 0.10,
+                                               self.bounds.size.width, 60)];
 }
 - (void)updateTouch:(NSMutableDictionary *)t atPoint:(CGPoint)pt {
     NSString *kind = t[@"kind"];
@@ -1656,12 +1732,7 @@ static void installHUD(void) {
     [self endTouches:touches];
 }
 - (BOOL)isHeld:(NSString *)name {
-    for (NSDictionary *t in _touches)
-        if ([t[@"name"] isEqualToString:name] &&
-            ([t[@"bits"] unsignedIntValue] ||
-             [t[@"kind"] isEqualToString:@"lstick"] ||
-             [t[@"kind"] isEqualToString:@"rstick"])) return YES;
-    return NO;
+    return [_heldNames containsObject:name]; // build 17: O(1), was a scan per control per draw
 }
 - (void)drawRect:(CGRect)rect {
     if ([defs() boolForKey:@"GOW.touchHidden"]) return;
@@ -1677,6 +1748,14 @@ static void installHUD(void) {
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     for (NSDictionary *c in [self controls]) {
         CGRect r = [c[@"rect"] CGRectValue];
+        // Build 17: honor the dirty rect (floating stick draws at
+        // the thumb origin, so test that rect for the stick).
+        CGRect test = r;
+        if ([c[@"kind"] isEqualToString:@"lstick"] && self.leftFloating)
+            test = CGRectMake(self.leftOrigin.x - CGRectGetWidth(r) / 2,
+                              self.leftOrigin.y - CGRectGetHeight(r) / 2,
+                              CGRectGetWidth(r), CGRectGetHeight(r));
+        if (!CGRectIntersectsRect(CGRectInset(test, -8, -8), rect)) continue;
         NSString *name = c[@"name"], *kind = c[@"kind"];
         BOOL held = [self isHeld:name];
         UIColor *fill = held ? blood : stone;
@@ -1818,7 +1897,7 @@ static void installHUD(void) {
         }
         (void)ctx;
     }
-    if (self.toast &&
+    if (self.toast && rect.origin.y < self.bounds.size.height * 0.30 &&
         [NSDate timeIntervalSinceReferenceDate] < self.toastUntil) {
         NSDictionary *attrs = @{
             NSFontAttributeName: serifFont(15),
@@ -1847,6 +1926,7 @@ static void installHUD(void) {
 @property(nonatomic) uint32_t statPresents;
 @property(nonatomic) NSTimeInterval statTime;
 @property(nonatomic) NSInteger slowSamples;
+@property(nonatomic) double worstFps; // build 17: rain-drop profiling
 @property(nonatomic, strong) NSString *drawSignature;
 @property(nonatomic) BOOL leftWasActive;
 @property(nonatomic) BOOL rightWasActive;
@@ -1956,7 +2036,10 @@ static void installHUD(void) {
             target.isKeyWindow, NSStringFromCGRect(host.bounds)]);
         [self.overlay setNeedsDisplay];
     }
-    [host bringSubviewToFront:self.overlay];
+    // Build 17: bringSubviewToFront twice a second mutated the
+    // layer tree and invalidated compositing for nothing.
+    if (host.subviews.lastObject != self.overlay)
+        [host bringSubviewToFront:self.overlay];
     if (!CGRectEqualToRect(self.overlay.frame, host.bounds))
         self.overlay.frame = host.bounds;
     CGSize b = host.bounds.size;
@@ -1964,8 +2047,9 @@ static void installHUD(void) {
         self.lastBounds = b;
         [self.overlay setNeedsDisplay];
     }
-    self.overlay.alpha = 1;
-    self.overlay.userInteractionEnabled = YES;
+    if (self.overlay.alpha != 1) self.overlay.alpha = 1;
+    if (!self.overlay.userInteractionEnabled)
+        self.overlay.userInteractionEnabled = YES;
 }
 - (void)sampleStats {
     uint32_t now = __atomic_load_n(presentsPtr(), __ATOMIC_RELAXED);
@@ -1984,12 +2068,16 @@ static void installHUD(void) {
         } else if (fps >= 55) {
             self.slowSamples = 0;
         }
-        if ((self.tickCount / 60) % 30 == 0)
+        if (fps > 1 && (self.worstFps == 0 || fps < self.worstFps))
+            self.worstFps = fps;
+        if ((self.tickCount / 60) % 30 == 0) {
             gowLog([NSString stringWithFormat:
-                @"stats %.1f fps thermal %@ free %.2fGB profile %@ res %ld",
-                fps, gowThermalName(th),
+                @"stats %.1f fps worst %.1f thermal %@ free %.2fGB profile %@ res %ld",
+                fps, self.worstFps, gowThermalName(th),
                 os_proc_available_memory() / 1073741824.0, gowProfile(),
                 (long)[defs() integerForKey:@"DK5.resolution"]]);
+            self.worstFps = 0;
+        }
     }
     self.statPresents = now; self.statTime = t;
 }
@@ -2021,13 +2109,17 @@ static void installHUD(void) {
     gowLog(@"foreground: resumed");
 }
 - (void)tick {
-    BOOL hidden = [defs() boolForKey:@"GOW.touchHidden"];
     NSInteger tick = self.tickCount++;
+    // Build 17: NSUserDefaults read cached, refreshed at watchdog
+    // rate instead of every display frame.
+    static BOOL hiddenCache = NO;
+    if (tick % 30 == 0) hiddenCache = [defs() boolForKey:@"GOW.touchHidden"];
+    BOOL hidden = hiddenCache;
     // Watchdog is throttled: walking every window/view and
     // redrawing all controls 4x/sec was itself dropping frames.
     // Input below still publishes every display frame.
     if (tick % 30 == 0 || !self.overlay.superview) [self ensureOverlayVisible];
-    self.overlay.hidden = hidden;
+    if (self.overlay.hidden != hidden) self.overlay.hidden = hidden;
     if (tick % 30 == 0) {
         NSString *sig = [NSString stringWithFormat:@"%.2f/%.2f/%d/%d/%@",
             gowControlOpacity(), gowControlSize(), hidden,
@@ -2053,6 +2145,13 @@ static void installHUD(void) {
             [self.overlay setNeedsDisplay];
             gowLog([NSString stringWithFormat:@"quick notice kind %d: %@",
                     notice.kind, self.overlay.toast]);
+        }
+        if (self.overlay.toast &&
+            [NSDate timeIntervalSinceReferenceDate] >= self.overlay.toastUntil) {
+            self.overlay.toast = nil;
+            [self.overlay setNeedsDisplayInRect:
+                CGRectMake(0, self.overlay.bounds.size.height * 0.10,
+                           self.overlay.bounds.size.width, 60)];
         }
         if (self.overlay.rollUntil &&
             [NSDate timeIntervalSinceReferenceDate] >= self.overlay.rollUntil) {
@@ -2250,7 +2349,7 @@ static void handOver(BOOL autoPlay) {
 static void gow_post_finish_launch(id self, SEL cmd) {
     if (g_shellShown) { if (g_next) g_next(self, cmd); return; }
     g_shellShown = YES; g_delegate = self; g_cmd = cmd;
-    [[NSFileManager defaultManager] removeItemAtPath:gowLogPath() error:nil];
+    gowLogReset(); // fresh GOW.log every boot
     gowLog(@"shell shown");
     GowShellVC *vc = [GowShellVC new];
     vc.onContinue = ^{ handOver(YES); };
