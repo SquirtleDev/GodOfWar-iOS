@@ -75,6 +75,23 @@ Drive. No Actions artifacts, no Releases.
   the autoFlush/halfPixelOffset game fixes stay exactly as build
   16. CI-verified only, NOT device-verified: test rain fps/worst,
   controls press/stick redraw, SAVE/LOAD toast, background silence.
+- Build 18 (2027-01-01, overnight audit fixes, graphics untouched):
+  SAVE/LOAD toast geometry is bounds-based (dirty-rect sizing clipped
+  it); backgrounding/foregrounding clears overlay touches/roll/stick
+  so inputs cannot stick; ROLL pulse expiry is checked every frame
+  (0.16s as designed, was 0.33-0.49s via a 20-tick check); Add Disc
+  is one background copy into Documents/Inbox staging with size +
+  free-space verification and an atomic swap (was: picker copy + two
+  main-thread copies, good disc deleted first, errors ignored);
+  Finger Look Off actually disables look swipes (was fake); touch
+  buttons publish as a diff only on change, so a real controller is
+  no longer stomped 60x/s (stick release likewise checks ownership);
+  Touch Layout editor gains SAVE/LOAD/ROLL and layout moves now
+  invalidate the controls cache; Native aspect carries the real
+  screen aspect for Hor+ fill on any iPhone (no bars, no stretch).
+  Build number is stamped explicitly in CI (run number != build).
+  NOT device-verified; IPA pending a Mac build (convert.sh needs
+  Xcode's Metal compiler; no Linux/xtool route for this recomp).
 - convert.sh patched: `CPU=apple-a15` (was apple-a17), upstream pinned
   `265be956`. IOS_MIN stays 26.0 (DuoKit frame processors; device iOS 27).
 
