@@ -352,6 +352,7 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
 @property(nonatomic, copy) void (^onContinue)(void);
 @property(nonatomic, strong) UILabel *ramLabel;
 @property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic) BOOL discImporting;
 @property(nonatomic, strong) NSTimer *ramTimer;
 @property(nonatomic, strong) UIScrollView *scrollView;
 @property(nonatomic, strong) UIView *leftPanel;
@@ -616,22 +617,98 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     }
 }
 - (void)addDisc {
+    if (self.discImporting) {
+        self.statusLabel.text = @"Disc copy already running\u2026";
+        return;
+    }
+    // asCopy:NO: asCopy:YES already made one full ISO copy in tmp,
+    // then the old code copied it twice more (Inbox + Documents)
+    // on the main thread after deleting the good disc first.
+    // Now: one background copy, straight into Inbox staging.
     UIDocumentPickerViewController *picker =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:NO];
     picker.delegate = self; picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
 }
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)picker {
+    self.statusLabel.text = @"Add Disc cancelled \u2014 existing disc untouched";
+}
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *src = urls.firstObject; if (!src) return;
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *inbox = [docs stringByAppendingPathComponent:@"Inbox"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:inbox withIntermediateDirectories:YES attributes:nil error:nil];
-    for (NSString *dir in @[inbox, docs]) {
-        NSString *dst = [dir stringByAppendingPathComponent:src.lastPathComponent];
-        [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
-        [[NSFileManager defaultManager] copyItemAtURL:src toURL:[NSURL fileURLWithPath:dst] error:nil];
+    NSURL *src = urls.firstObject; if (!src || self.discImporting) return;
+    if (![src.pathExtension.lowercaseString isEqualToString:@"iso"]) {
+        self.statusLabel.text = @"Pick an .iso disc \u2014 existing disc untouched";
+        return;
     }
-    self.statusLabel.text = [NSString stringWithFormat:@"Disc copied to Inbox: %@", src.lastPathComponent];
+    self.discImporting = YES;
+    self.statusLabel.text = [NSString stringWithFormat:
+        @"Copying disc to Inbox\u2026 %@ (keep app open)", src.lastPathComponent];
+    NSString *name = [[src.lastPathComponent copy] autorelease];
+    NSURL *srcCopy = src; // block retains it; scope opened below
+    BOOL scoped = [srcCopy startAccessingSecurityScopedResource];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *inbox = [docs stringByAppendingPathComponent:@"Inbox"];
+        [fm createDirectoryAtPath:inbox withIntermediateDirectories:YES
+                       attributes:nil error:nil];
+        NSString *dst = [inbox stringByAppendingPathComponent:name];
+        NSString *staging = [inbox stringByAppendingPathComponent:
+            [NSString stringWithFormat:@".gow-import-%@.tmp",
+                [[NSUUID UUID] UUIDString]]];
+        NSError *err = nil;
+        unsigned long long srcSize = [[fm attributesOfItemAtPath:srcCopy.path
+            error:&err][NSFileSize] unsignedLongLongValue];
+        if (!err && srcSize > 0) {
+            NSDictionary *fs = [fm attributesOfFileSystemForPath:inbox error:nil];
+            unsigned long long freeBytes =
+                [fs[NSFileSystemFreeSize] unsignedLongLongValue];
+            // Staging lives beside the old disc until the swap, so
+            // the copy needs its full size free; fail before
+            // touching anything if it will not fit.
+            if (freeBytes > 0 && freeBytes < srcSize + 64ull * 1024 * 1024)
+                err = [NSError errorWithDomain:@"GOWDisc" code:1 userInfo:@{
+                    NSLocalizedDescriptionKey: [NSString stringWithFormat:
+                        @"not enough free space (need %.1f GB)",
+                        srcSize / 1073741824.0]}];
+        }
+        BOOL ok = !err && srcSize > 0 &&
+            [fm copyItemAtURL:srcCopy
+                        toURL:[NSURL fileURLWithPath:staging] error:&err];
+        if (ok) {
+            unsigned long long stagedSize =
+                [[fm attributesOfItemAtPath:staging error:nil][NSFileSize]
+                    unsignedLongLongValue];
+            ok = stagedSize == srcSize;
+            if (!ok) err = [NSError errorWithDomain:@"GOWDisc" code:2
+                userInfo:@{NSLocalizedDescriptionKey:
+                    @"copy size mismatch, old disc kept"}];
+        }
+        if (ok) {
+            // Only now, with a verified staging copy on the same
+            // volume, swap it in. The good disc is never deleted
+            // before its replacement is complete.
+            if ([fm fileExistsAtPath:dst])
+                ok = [fm replaceItemAtURL:[NSURL fileURLWithPath:dst]
+                            withItemAtURL:[NSURL fileURLWithPath:staging]
+                           backupItemName:nil options:0
+                         resultingItemURL:nil error:&err];
+            else
+                ok = [fm moveItemAtPath:staging toPath:dst error:&err];
+        }
+        if (!ok) [fm removeItemAtPath:staging error:nil];
+        if (scoped) [srcCopy stopAccessingSecurityScopedResource];
+        NSString *msg = ok
+            ? [NSString stringWithFormat:@"Disc copied to Inbox: %@", name]
+            : [NSString stringWithFormat:@"Disc copy failed (%@) \u2014 old disc kept",
+                err.localizedDescription ?: @"unknown error"];
+        gowLog([NSString stringWithFormat:@"add disc %@: %@ %.2fGB",
+            ok ? @"ok" : @"FAILED", name, srcSize / 1073741824.0]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.discImporting = NO;
+            self.statusLabel.text = msg;
+        });
+    });
 }
 - (void)showSaves {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -760,8 +837,20 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     // The engine reads this before it starts (apply_shell.py injects
     // the reader): native / 16:9 / 4:3 / stretch.
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    [[self aspectMode] writeToFile:[docs stringByAppendingPathComponent:@"gow-aspect.txt"]
-                        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    // Native must fill THIS screen: carry its real landscape aspect
+    // (max/min, rotation-proof) so Hor+ FOV + present match it
+    // exactly on any iPhone -- no tiny window, no black bars, no
+    // stretch. The old fixed 852x393 only matched iPhone 14.
+    CGRect screen = self.view.window.windowScene.screen.bounds;
+    if (CGRectIsEmpty(screen)) screen = [UIScreen mainScreen].bounds;
+    CGFloat wide = MAX(CGRectGetWidth(screen), CGRectGetHeight(screen));
+    CGFloat tall = MIN(CGRectGetWidth(screen), CGRectGetHeight(screen));
+    double aspect = tall > 0 ? wide / tall : 852.0 / 393.0;
+    [[NSString stringWithFormat:@"%@ %.4f\n", [self aspectMode], aspect]
+        writeToFile:[docs stringByAppendingPathComponent:@"gow-aspect.txt"]
+         atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    gowLog([NSString stringWithFormat:@"aspect %@ screen %.4f (native Hor+ fill)",
+        [self aspectMode], aspect]);
 }
 - (void)refreshAspectButton:(UIButton *)b {
     [b setTitle:[NSString stringWithFormat:@"%@  \u203a", [self valueText:b.accessibilityIdentifier]]
@@ -1099,6 +1188,8 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
         @"L3": @[@0.160, @0.815], @"R3": @[@0.800, @0.815],
         @"triangle": @[@0.885, @0.365], @"square": @[@0.815, @0.490],
         @"circle": @[@0.955, @0.490], @"cross": @[@0.885, @0.615],
+        @"save": @[@0.440, @0.075], @"load": @[@0.545, @0.075],
+        @"roll": @[@0.705, @0.815],
         @"select": @[@0.440, @0.930], @"start": @[@0.545, @0.930],
     };
 }
@@ -1125,6 +1216,9 @@ static UIColor *redAccent() { return [UIColor colorWithRed:0.70 green:0.13 blue:
     [self touchControl:@"cross" title:@"" size:CGSizeMake(64, 64) shape:@"cross"];
     [self touchControl:@"L3" title:@"L3" size:CGSizeMake(52, 34) shape:nil];
     [self touchControl:@"R3" title:@"R3" size:CGSizeMake(52, 34) shape:nil];
+    [self touchControl:@"save" title:@"SAVE" size:CGSizeMake(76, 34) shape:nil];
+    [self touchControl:@"load" title:@"LOAD" size:CGSizeMake(76, 34) shape:nil];
+    [self touchControl:@"roll" title:@"ROLL" size:CGSizeMake(84, 40) shape:nil];
     [self touchControl:@"select" title:@"SELECT" size:CGSizeMake(76, 34) shape:nil];
     [self touchControl:@"start" title:@"START" size:CGSizeMake(76, 34) shape:nil];
     UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc]
@@ -1422,8 +1516,16 @@ static void installHUD(void) {
 @property(nonatomic) NSTimeInterval rollUntil;
 @property(nonatomic, strong) NSString *toast;
 @property(nonatomic) NSTimeInterval toastUntil;
+@property(nonatomic) BOOL fingerLookEnabled; // cached, watchdog-refreshed
+@property(nonatomic) BOOL controlsHidden;    // cached, watchdog-refreshed
 - (BOOL)hitAtPoint:(CGPoint)pt; // control or finger-look zone?
 - (void)recompute;
+- (void)clearAllInputs;        // backgrounding: nothing may stay held
+- (void)invalidateControlsCache;
+- (void)applyFingerLook:(BOOL)on;
+- (void)applyControlsHidden:(BOOL)hidden;
+- (CGRect)toastRect;
+- (void)showToast:(NSString *)text;
 @end
 
 @interface GowExtrasWindow : UIWindow
@@ -1448,6 +1550,8 @@ static void installHUD(void) {
     NSSet *_heldNames;        // build 17: precomputed in recompute
     CGRect _lastStickRect;    // build 17: dirty-rect tracking
     uint32_t _lastBits;
+    NSTimeInterval _lastQuickAt; // SAVE/LOAD debounce
+    NSTimeInterval _rollStarted;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -1456,6 +1560,10 @@ static void installHUD(void) {
         self.contentMode = UIViewContentModeRedraw;
         self.multipleTouchEnabled = YES;
         _touches = [NSMutableArray array];
+        _lastStickRect = CGRectNull;
+        self.fingerLookEnabled = ![defs() objectForKey:@"GOW.fingerLook"] ||
+                                 [defs() boolForKey:@"GOW.fingerLook"];
+        self.controlsHidden = [defs() boolForKey:@"GOW.touchHidden"];
     }
     return self;
 }
@@ -1522,7 +1630,10 @@ static void installHUD(void) {
     return nil;
 }
 - (BOOL)lookZone:(CGPoint)pt {
-    // No right stick: finger-look swipe always drives the camera.
+    // Finger Look Off must mean off (build 17 never read the pref
+    // here, so the switch was fake and swipes still drove the
+    // camera / evade). On: swipe drives the right stick.
+    if (!self.fingerLookEnabled) return NO;
     CGFloat w = CGRectGetWidth(self.bounds), h = CGRectGetHeight(self.bounds);
     if (pt.y <= h * 0.12 || pt.y >= h * 0.92) return NO;
     if (pt.x > w * 0.30 && pt.x < w * 0.72) return YES;
@@ -1535,7 +1646,7 @@ static void installHUD(void) {
     return pt.x < w * 0.46 && pt.y > h * 0.54;
 }
 - (BOOL)hitAtPoint:(CGPoint)pt {
-    if ([defs() boolForKey:@"GOW.touchHidden"]) return NO;
+    if (self.controlsHidden) return NO;
     return [self controlAtPoint:pt] != nil || [self freeStickZone:pt] ||
            [self lookZone:pt];
 }
@@ -1545,6 +1656,56 @@ static void installHUD(void) {
     // must pass every touch through except on a control / look zone.
     if (self.hidden || self.alpha < 0.01) return nil;
     return [self hitAtPoint:point] ? self : nil;
+}
+- (void)invalidateControlsCache {
+    [_controlsCache release]; _controlsCache = nil;
+    [_controlsKey release]; _controlsKey = nil;
+    [self setNeedsDisplay];
+}
+- (CGRect)toastRect {
+    // ONE toast geometry, from bounds (never the dirty rect: build
+    // 17 sized/placed the box from rect, so a small dirty rect
+    // clipped the SAVE/LOAD toast to a sliver).
+    NSDictionary *attrs = @{NSFontAttributeName: serifFont(15)};
+    CGSize ts = self.toast ? [self.toast sizeWithAttributes:attrs]
+                           : CGSizeMake(160, 18);
+    CGFloat w = MIN(ts.width + 28, CGRectGetWidth(self.bounds) - 16);
+    return CGRectMake((CGRectGetWidth(self.bounds) - w) / 2,
+                      CGRectGetHeight(self.bounds) * 0.14, w, 34);
+}
+- (void)showToast:(NSString *)text {
+    [self setNeedsDisplayInRect:CGRectInset([self toastRect], -3, -3)];
+    self.toast = text;
+    self.toastUntil = [NSDate timeIntervalSinceReferenceDate] + 2.5;
+    [self setNeedsDisplayInRect:CGRectInset([self toastRect], -3, -3)];
+}
+- (void)clearAllInputs {
+    // Backgrounding used to clear only the hook table; _touches /
+    // heldBits / roll stayed held and the next foreground tick
+    // republished them (stuck buttons/stick after app switch).
+    [_touches removeAllObjects];
+    self.rollUntil = 0;
+    self.leftFloating = NO;
+    [self recompute];
+    [self setNeedsDisplay];
+}
+- (void)applyFingerLook:(BOOL)on {
+    if (self.fingerLookEnabled == on) return;
+    self.fingerLookEnabled = on;
+    if (!on) { // kill any live look touch so the stick recenters
+        NSMutableArray *keep = [NSMutableArray array];
+        for (NSDictionary *t in _touches)
+            if (![t[@"kind"] isEqualToString:@"look"]) [keep addObject:t];
+        [_touches setArray:keep];
+        [self recompute];
+    }
+    gowLog([NSString stringWithFormat:@"finger look %@", on ? @"on" : @"OFF"]);
+}
+- (void)applyControlsHidden:(BOOL)hidden {
+    if (self.controlsHidden == hidden) return;
+    self.controlsHidden = hidden;
+    if (hidden) [self clearAllInputs];
+    [self setNeedsDisplay];
 }
 - (void)recompute {
     uint32_t bits = 0;
@@ -1568,6 +1729,8 @@ static void installHUD(void) {
     self.leftActive = la; self.leftVector = lv;
     self.rightActive = ra; self.rightVector = rv;
     NSMutableSet *held = [NSMutableSet set];
+    if ([NSDate timeIntervalSinceReferenceDate] < self.rollUntil)
+        [held addObject:@"roll"];
     for (NSDictionary *t in _touches)
         if ([t[@"bits"] unsignedIntValue] ||
             [t[@"kind"] isEqualToString:@"lstick"] ||
@@ -1610,8 +1773,7 @@ static void installHUD(void) {
     }
     if (self.toast &&
         [NSDate timeIntervalSinceReferenceDate] < self.toastUntil)
-        [self setNeedsDisplayInRect:CGRectMake(0, self.bounds.size.height * 0.10,
-                                               self.bounds.size.width, 60)];
+        [self setNeedsDisplayInRect:CGRectInset([self toastRect], -3, -3)];
 }
 - (void)updateTouch:(NSMutableDictionary *)t atPoint:(CGPoint)pt {
     NSString *kind = t[@"kind"];
@@ -1677,7 +1839,8 @@ static void installHUD(void) {
             self.rollVector = len > 0.35
                 ? CGPointMake(lv.x / len, lv.y / len)
                 : CGPointMake(0, -1);
-            self.rollUntil = [NSDate timeIntervalSinceReferenceDate] + 0.16;
+            _rollStarted = [NSDate timeIntervalSinceReferenceDate];
+            self.rollUntil = _rollStarted + 0.16;
             gowLog([NSString stringWithFormat:@"roll pulse %.2f,%.2f",
                     self.rollVector.x, self.rollVector.y]);
             continue;
@@ -1685,10 +1848,15 @@ static void installHUD(void) {
         if (c && ([c[@"kind"] isEqualToString:@"save"] ||
                   [c[@"kind"] isEqualToString:@"load"])) {
             BOOL saving = [c[@"kind"] isEqualToString:@"save"];
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (now - _lastQuickAt < 1.0) { // no save/load spam
+                [self showToast:@"Wait\u2026"];
+                continue;
+            }
+            _lastQuickAt = now;
             ps2::quick_request(saving ? ps2::QuickKey::save
                                       : ps2::QuickKey::load);
-            self.toast = saving ? @"Saving state..." : @"Loading state...";
-            self.toastUntil = [NSDate timeIntervalSinceReferenceDate] + 2.5;
+            [self showToast:saving ? @"Saving state..." : @"Loading state..."];
             gowLog(saving ? @"quick save requested (save anytime)"
                           : @"quick load requested");
             continue;
@@ -1735,7 +1903,7 @@ static void installHUD(void) {
     return [_heldNames containsObject:name]; // build 17: O(1), was a scan per control per draw
 }
 - (void)drawRect:(CGRect)rect {
-    if ([defs() boolForKey:@"GOW.touchHidden"]) return;
+    if (self.controlsHidden) return;
     double opacity = gowControlOpacity();
     // God of War theme (build 16): dark stone fills, bronze
     // borders, blood-red held state, serif labels. Readable at
@@ -1897,21 +2065,21 @@ static void installHUD(void) {
         }
         (void)ctx;
     }
-    if (self.toast && rect.origin.y < self.bounds.size.height * 0.30 &&
+    if (self.toast && CGRectIntersectsRect([self toastRect], rect) &&
         [NSDate timeIntervalSinceReferenceDate] < self.toastUntil) {
         NSDictionary *attrs = @{
             NSFontAttributeName: serifFont(15),
             NSForegroundColorAttributeName:
                 [UIColor colorWithRed:0.92 green:0.80 blue:0.58 alpha:0.95]};
         CGSize ts = [self.toast sizeWithAttributes:attrs];
-        CGRect box = CGRectMake((rect.size.width - ts.width) / 2 - 14,
-                                rect.size.height * 0.14, ts.width + 28, 34);
+        CGRect box = [self toastRect]; // bounds-based, never dirty-rect-based
         UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:box cornerRadius:8];
         [[UIColor colorWithRed:0.10 green:0.08 blue:0.07 alpha:0.85] setFill];
         [bp fill];
         [[UIColor colorWithRed:0.79 green:0.59 blue:0.25 alpha:0.95] setStroke];
         bp.lineWidth = 1.5; [bp stroke];
-        [self.toast drawAtPoint:CGPointMake(box.origin.x + 14,
+        [self.toast drawAtPoint:CGPointMake(
+            box.origin.x + (CGRectGetWidth(box) - ts.width) / 2,
                                             box.origin.y + (34 - ts.height) / 2)
                    withAttributes:attrs];
     }
@@ -1931,6 +2099,7 @@ static void installHUD(void) {
 @property(nonatomic) BOOL leftWasActive;
 @property(nonatomic) BOOL rightWasActive;
 @property(nonatomic) CGSize lastBounds;
+@property(nonatomic) uint32_t lastTouchBits; // touch-owned button bits last published
 - (void)tick;
 @end
 @implementation GowTouchExtras
@@ -1975,9 +2144,14 @@ static void installHUD(void) {
         *wasActive = NO;
         // Recenter, then release ownership so a controller drives again.
         __atomic_store_n(ptr, 128u | (128u << 8) | 0x10000u, __ATOMIC_RELAXED);
+        uint32_t owned = 128u | (128u << 8) | 0x10000u;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            __atomic_store_n(ptr, 128u | (128u << 8), __ATOMIC_RELAXED);
+            // Release ownership only if the word is still ours; a
+            // controller that moved the stick in the last 60ms
+            // owns it now and must not be recentered under it.
+            if (__atomic_load_n(ptr, __ATOMIC_RELAXED) == owned)
+                __atomic_store_n(ptr, 128u | (128u << 8), __ATOMIC_RELAXED);
         });
     }
 }
@@ -2087,6 +2261,9 @@ static void installHUD(void) {
     // session so SDL output silences, clear inputs, flush the
     // memory card so a background kill cannot lose a save.
     self.link.paused = YES;
+    [self.overlay clearAllInputs]; // touches/roll/stick cannot stick
+    self.lastTouchBits = 0;
+    _leftWasActive = NO; _rightWasActive = NO;
     __atomic_store_n(buttonsPtr(), 0, __ATOMIC_RELAXED);
     __atomic_store_n(leftStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
     __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
@@ -2101,6 +2278,12 @@ static void installHUD(void) {
         err ? [NSString stringWithFormat:@" err %@", err.localizedDescription] : @""]);
 }
 - (void)appActive {
+    [self.overlay clearAllInputs]; // belt + braces: start neutral
+    self.lastTouchBits = 0;
+    _leftWasActive = NO; _rightWasActive = NO;
+    __atomic_store_n(buttonsPtr(), 0, __ATOMIC_RELAXED);
+    __atomic_store_n(leftStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
+    __atomic_store_n(rightStickPtr(), 128u | (128u << 8), __ATOMIC_RELAXED);
     gowConfigureAudioSession(); // reactivate 48kHz session
     self.link.paused = NO;
     self.statTime = 0; // do not count the background gap as slow
@@ -2121,48 +2304,70 @@ static void installHUD(void) {
     if (tick % 30 == 0 || !self.overlay.superview) [self ensureOverlayVisible];
     if (self.overlay.hidden != hidden) self.overlay.hidden = hidden;
     if (tick % 30 == 0) {
-        NSString *sig = [NSString stringWithFormat:@"%.2f/%.2f/%d/%d/%@",
+        // Layout positions are part of the signature: build 17's
+        // controls cache keyed only on bounds/size, so editor moves
+        // never reached gameplay at the same bounds/size.
+        NSMutableString *layout = [NSMutableString string];
+        for (NSString *n in @[@"L2", @"L1", @"R1", @"R2", @"dpad",
+                              @"lstick", @"triangle", @"square",
+                              @"circle", @"cross", @"L3", @"R3",
+                              @"save", @"load", @"roll",
+                              @"select", @"start"])
+            [layout appendFormat:@"%@;", [defs() stringForKey:
+                [@"GOW.touchLayout." stringByAppendingString:n]] ?: @""];
+        NSString *sig = [NSString stringWithFormat:@"%.2f/%.2f/%d/%d/%@/%@",
             gowControlOpacity(), gowControlSize(), hidden,
             [defs() boolForKey:@"GOW.fingerLook"],
-            NSStringFromCGSize(self.overlay.bounds.size)];
+            NSStringFromCGSize(self.overlay.bounds.size), layout];
         if (![sig isEqualToString:self.drawSignature]) {
             self.drawSignature = sig;
-            [self.overlay setNeedsDisplay];
+            [self.overlay invalidateControlsCache];
         }
+        [self.overlay applyFingerLook:
+            ![defs() objectForKey:@"GOW.fingerLook"] ||
+            [defs() boolForKey:@"GOW.fingerLook"]];
+        [self.overlay applyControlsHidden:hidden];
     }
     // DuoKit pad hunt: frequent while it may still be building,
     // then rare. Full tree walk is the expensive part.
     if ((tick < 600 && tick % 60 == 0) || tick % 600 == 0)
         [self hideDuoKitPad];
     if (tick % 60 == 0) [self sampleStats];
-    if (tick % 20 == 0) {
-        ps2::QuickNotice notice;
-        if (ps2::quick_notice(notice) && !notice.text.empty()) {
-            self.overlay.toast =
-                [NSString stringWithUTF8String:notice.text.c_str()];
-            self.overlay.toastUntil =
-                [NSDate timeIntervalSinceReferenceDate] + 2.5;
-            [self.overlay setNeedsDisplay];
-            gowLog([NSString stringWithFormat:@"quick notice kind %d: %@",
-                    notice.kind, self.overlay.toast]);
-        }
-        if (self.overlay.toast &&
-            [NSDate timeIntervalSinceReferenceDate] >= self.overlay.toastUntil) {
-            self.overlay.toast = nil;
-            [self.overlay setNeedsDisplayInRect:
-                CGRectMake(0, self.overlay.bounds.size.height * 0.10,
-                           self.overlay.bounds.size.width, 60)];
-        }
-        if (self.overlay.rollUntil &&
-            [NSDate timeIntervalSinceReferenceDate] >= self.overlay.rollUntil) {
+    {   // Every frame, cheap: roll pulse is 0.16s by design.
+        // Build 17 checked expiry only every 20 ticks, so the
+        // pulse really lasted 0.33-0.49s and rolls overshot.
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (self.overlay.rollUntil && now >= self.overlay.rollUntil) {
             self.overlay.rollUntil = 0;
             [self.overlay recompute]; // right stick back to neutral
         }
+        if (self.overlay.toast && now >= self.overlay.toastUntil) {
+            CGRect gone = CGRectInset([self.overlay toastRect], -3, -3);
+            self.overlay.toast = nil;
+            [self.overlay setNeedsDisplayInRect:gone];
+        }
     }
-    // Own overlay is the only touch writer (DuoKit pad hidden):
-    // publish held bits every frame so nothing can drop them.
-    __atomic_store_n(buttonsPtr(), hidden ? 0 : self.overlay.heldBits,
-                     __ATOMIC_RELAXED);
+    if (tick % 20 == 0) {
+        ps2::QuickNotice notice;
+        if (ps2::quick_notice(notice) && !notice.text.empty()) {
+            [self.overlay showToast:
+                [NSString stringWithUTF8String:notice.text.c_str()]];
+            gowLog([NSString stringWithFormat:@"quick notice kind %d: %@",
+                    notice.kind, self.overlay.toast]);
+        }
+    }
+    // Publish touch buttons as a DIFF over the current word, only
+    // when touch bits change. Build 17 stored touch bits absolute
+    // every frame, stomping a real controller's buttons 60x/s
+    // (idle touch wrote 0 over them). Controller bits we never
+    // owned survive touch press and release.
+    uint32_t touchBits = hidden ? 0 : self.overlay.heldBits;
+    if (touchBits != self.lastTouchBits) {
+        uint32_t cur = __atomic_load_n(buttonsPtr(), __ATOMIC_RELAXED);
+        __atomic_store_n(buttonsPtr(),
+            (cur & ~self.lastTouchBits) | touchBits, __ATOMIC_RELAXED);
+        self.lastTouchBits = touchBits;
+    }
     BOOL la = !hidden && self.overlay.leftActive;
     BOOL ra = !hidden && self.overlay.rightActive;
     [self writeStick:leftStickPtr() vector:self.overlay.leftVector
