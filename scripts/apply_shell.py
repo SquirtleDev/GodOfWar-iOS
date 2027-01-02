@@ -100,7 +100,9 @@ python3 - "$REPO" <<'PYEOF'
 import pathlib, re, sys
 repo = pathlib.Path(sys.argv[1])
 HELPER = r"""
-// GOW_ASPECT_MODES: 0 native (852x393 Hor+), 1 16:9, 2 4:3, 3 stretch.
+// GOW_ASPECT_MODES: 0 native (Hor+ at the real screen aspect the
+// shell writes after the mode), 1 16:9, 2 4:3, 3 stretch.
+static float gow_native_aspect_cache = 852.0f / 393.0f;
 static int gow_aspect_mode() {
     static int mode = -1;
     if (mode < 0) {
@@ -114,12 +116,20 @@ static int gow_aspect_mode() {
                     if (std::strstr(buf, "16:9")) mode = 1;
                     else if (std::strstr(buf, "4:3")) mode = 2;
                     else if (std::strstr(buf, "stretch")) mode = 3;
+                    float screen_aspect = 0.0f;
+                    if (std::sscanf(buf, "%*s %f", &screen_aspect) == 1 &&
+                        screen_aspect > 1.3f && screen_aspect < 2.6f)
+                        gow_native_aspect_cache = screen_aspect;
                 }
                 std::fclose(f);
             }
         }
     }
     return mode;
+}
+static float gow_native_aspect() {
+    (void)gow_aspect_mode();
+    return gow_native_aspect_cache;
 }
 """
 # --- PCSX2 present (wire.cpp) ---
@@ -138,7 +148,7 @@ static void gow_apply_aspect(bool plain) {
     case 1: type = AspectRatioType::R16_9; break;
     case 2: type = AspectRatioType::R4_3; break;
     case 3: type = AspectRatioType::Stretch; break;
-    default: type = AspectRatioType::RAuto4_3_3_2; custom = 852.0f / 393.0f; break;
+    default: type = AspectRatioType::RAuto4_3_3_2; custom = gow_native_aspect(); break;
     }
     EmuConfig.GS.AspectRatio = type;
     EmuConfig.CurrentAspectRatio = type;
@@ -181,7 +191,7 @@ static float gow_present_aspect(float surface) {
     case 1: return 16.0f / 9.0f;
     case 2: return 4.0f / 3.0f;
     case 3: return surface > 0.0f ? surface : 16.0f / 9.0f; // stretch: fill
-    default: return 852.0f / 393.0f; // native Hor+, fitted, no stretch
+    default: return surface > 0.0f ? surface : gow_native_aspect(); // native Hor+ fill: exact screen aspect, no bars, no stretch
     }
 }
 """
@@ -220,7 +230,7 @@ if "GOW_ASPECT_MODES" not in t:
     if (!g_other_program) {
         const int mode = gow_aspect_mode();
         const float aspect = (mode == 1 || mode == 3) ? 16.0f / 9.0f
-                             : (mode == 2 ? 4.0f / 3.0f : 852.0f / 393.0f);
+                             : (mode == 2 ? 4.0f / 3.0f : gow_native_aspect());
         std::uint32_t bits;
         std::memcpy(&bits, &aspect, sizeof bits);
         write_patch_word(0x002FD930, 4, bits);
